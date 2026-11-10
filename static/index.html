@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#080b11">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Binance USD-M Bot</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="mobile-app">
+    
+    <!-- Top Sticky Header -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-icon">B</div>
+        <div class="brand-title">
+          USD-M
+          <span id="modeBadge" class="mode-badge mode-paper">PAPER</span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btnSound" class="btn-icon active" title="Sound alerts">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          </svg>
+        </button>
+        <button id="btnPower" class="btn-power running">
+          <div class="pulse-dot"></div>
+          <span id="powerText">LIVE</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Capital HUD Banner -->
+    <section class="hud-card">
+      <div class="hud-top">
+        <span class="hud-label">CAPITAL</span>
+        <label class="auto-toggle">
+          <span class="auto-text">AUTO</span>
+          <div class="switch">
+            <input type="checkbox" id="autoTradeSwitch">
+            <span class="slider"></span>
+          </div>
+        </label>
+      </div>
+      
+      <div class="hud-balance">
+        <span id="hudBalanceVal">$0.00</span>
+        <span class="hud-curr">USDT</span>
+        <span id="hudPnlBadge" class="hud-pnl pnl-pos">+$0.00</span>
+      </div>
+
+      <div class="hud-stats">
+        <div class="hud-stat-item">
+          <div id="statRiskVal" class="stat-val">5.0%</div>
+          <div class="stat-lbl">RISK</div>
+        </div>
+        <div class="hud-stat-item">
+          <div id="statLevVal" class="stat-val">10x</div>
+          <div class="stat-lbl">LEV</div>
+        </div>
+        <div class="hud-stat-item">
+          <div id="statActiveVal" class="stat-val">0</div>
+          <div class="stat-lbl">ACTIVE</div>
+        </div>
+        <div class="hud-stat-item">
+          <div id="statWinVal" class="stat-val">0%</div>
+          <div class="stat-lbl">WIN %</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Auto-Trading Launch Controller -->
+    <section class="auto-launch-card" id="autoLaunchCard">
+      <div class="launch-top">
+        <div class="launch-title">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+          AUTO-PILOT
+          <span class="range-filter-badge">RANGE ≥ 1%</span>
+        </div>
+        <div id="autoStatusPill" class="launch-status-pill off">OFF</div>
+      </div>
+
+      <!-- Timeframe Selector -->
+      <div class="launch-setting-row">
+        <span class="launch-lbl">TIMEFRAME</span>
+        <div class="pill-group" id="autoTfSelector">
+          <div class="pill-opt" data-tf="1m">1m</div>
+          <div class="pill-opt" data-tf="3m">3m</div>
+          <div class="pill-opt active" data-tf="5m">5m</div>
+          <div class="pill-opt" data-tf="15m">15m</div>
+          <div class="pill-opt" data-tf="30m">30m</div>
+          <div class="pill-opt" data-tf="1h">1h</div>
+          <div class="pill-opt" data-tf="4h">4h</div>
+        </div>
+      </div>
+
+      <!-- Max Positions Selector -->
+      <div class="launch-setting-row">
+        <span class="launch-lbl">TOTAL POSITIONS</span>
+        <div class="pill-group" id="autoPosSelector">
+          <div class="pill-opt" data-pos="1">1 Pos</div>
+          <div class="pill-opt active" data-pos="2">2 Pos</div>
+          <div class="pill-opt" data-pos="3">3 Pos</div>
+          <div class="pill-opt" data-pos="5">5 Pos</div>
+          <div class="pill-opt" data-pos="10">10 Pos</div>
+        </div>
+      </div>
+
+      <!-- Main Auto Start / Stop Action Button -->
+      <button id="btnAutoLaunch" class="btn-launch start">
+        <span id="launchBtnIcon">🚀</span>
+        <span id="launchBtnText">START AUTO TRADING</span>
+      </button>
+      <div id="launchSubtext" class="launch-subtext">
+        Multithreaded scan 520+ pairs • Last candle range ≥ 1% • 5% risk
+      </div>
+    </section>
+
+    <!-- MAIN VIEW: ACTIVE POSITIONS & LIVE DASHBOARD -->
+    <main id="viewActive" class="view-container active">
+      <div class="positions-header-bar">
+        <div class="section-title">
+          <span>ACTIVE POSITIONS</span>
+          <span id="posSlotsCount" class="slots-badge">0 / 3</span>
+        </div>
+        <button id="btnScan" class="btn-scan">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+          <span id="scanText">SCAN</span>
+        </button>
+      </div>
+
+      <div id="positionsContainer">
+        <div class="empty-state">
+          <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+          <div class="empty-title">No Open Positions</div>
+          <div class="empty-desc">Auto-pilot is running: scanning 520+ pairs with multithreading for ≥1% range patterns</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW 2: TRADE HISTORY -->
+    <main id="viewHistory" class="view-container">
+      <div id="historyStatsCard" class="hud-card" style="margin: 0 0 12px 0;">
+        <div class="hud-stats">
+          <div class="hud-stat-item">
+            <div id="histTradesVal" class="stat-val">0</div>
+            <div class="stat-lbl">TRADES</div>
+          </div>
+          <div class="hud-stat-item">
+            <div id="histWinsVal" class="stat-val">0</div>
+            <div class="stat-lbl">WINS</div>
+          </div>
+          <div class="hud-stat-item">
+            <div id="histRateVal" class="stat-val">0%</div>
+            <div class="stat-lbl">RATE</div>
+          </div>
+          <div class="hud-stat-item">
+            <div id="histPnlVal" class="stat-val">$0.00</div>
+            <div class="stat-lbl">NET PNL</div>
+          </div>
+        </div>
+      </div>
+      <div id="historyContainer">
+        <!-- Rendered dynamically -->
+      </div>
+    </main>
+
+    <!-- VIEW 3: SETTINGS -->
+    <main id="viewSettings" class="view-container">
+      <div class="settings-card">
+        
+        <div class="form-group">
+          <div class="form-label">
+            <span>Trading Mode</span>
+          </div>
+          <div class="mode-selector" id="modeSelector">
+            <div class="mode-opt active" data-mode="paper">PAPER</div>
+            <div class="mode-opt" data-mode="testnet">TESTNET</div>
+            <div class="mode-opt" data-mode="live">LIVE</div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">
+            <span>Risk per Trade</span>
+            <span id="riskPreview" class="form-val-preview">5.0%</span>
+          </div>
+          <input type="range" id="inputRisk" class="range-slider" min="1" max="15" step="0.5" value="5">
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">
+            <span>Leverage</span>
+            <span id="levPreview" class="form-val-preview">Auto (Max)</span>
+          </div>
+          <input type="range" id="inputLev" class="range-slider" min="0" max="100" step="1" value="0">
+          <div style="font-size:11px; color:var(--text-muted); margin-top:4px;">
+            0 = Auto (uses max leverage supported by symbol, e.g. BTC 125x, ETH 100x, Altcoins 20x–75x)
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">
+            <span>Max Open Positions</span>
+            <span id="maxPosPreview" class="form-val-preview">2</span>
+          </div>
+          <input type="range" id="inputMaxPos" class="range-slider" min="1" max="10" step="1" value="2">
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">
+            <span>Scan Interval</span>
+            <span id="scanIntPreview" class="form-val-preview">30s</span>
+          </div>
+          <input type="range" id="inputScanInt" class="range-slider" min="10" max="120" step="5" value="30">
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">
+            <span>Paper Starting Capital</span>
+          </div>
+          <input type="number" id="inputPaperBal" class="form-input" placeholder="1000.0">
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">
+            <span>Binance API Key</span>
+          </div>
+          <input type="password" id="inputApiKey" class="form-input" placeholder="Enter USD-M API Key">
+        </div>
+
+        <div class="form-group">
+          <div class="form-label">
+            <span>Binance API Secret</span>
+          </div>
+          <input type="password" id="inputApiSecret" class="form-input" placeholder="Enter USD-M API Secret">
+        </div>
+
+        <button id="btnSaveConfig" class="btn-save">SAVE SETTINGS</button>
+      </div>
+    </main>
+
+    <!-- Bottom Navigation Bar (No Radar tab, streamlined for Auto Trading) -->
+    <nav class="bottom-nav">
+      <div class="nav-item active" data-tab="Active">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+        </svg>
+        <span class="nav-label">ACTIVE</span>
+        <span id="badgeActive" class="nav-badge">0</span>
+      </div>
+
+      <div class="nav-item" data-tab="History">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10"></circle>
+          <polyline points="12 6 12 12 16 14"></polyline>
+        </svg>
+        <span class="nav-label">LOGS</span>
+      </div>
+
+      <div class="nav-item" data-tab="Settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+        <span class="nav-label">CONFIG</span>
+      </div>
+    </nav>
+
+    <!-- Toast Notification -->
+    <div id="toastContainer" class="toast-container">
+      <div id="toast" class="toast">
+        <span id="toastMsg">Ready</span>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

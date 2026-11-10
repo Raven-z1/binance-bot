@@ -1,0 +1,13 @@
+{
+  "api_key": "",
+  "api_secret": "",
+  "mode": "paper",
+  "timeframe": "5m",
+  "risk_percent": 5.0,
+  "leverage": "auto",
+  "auto_trade": true,
+  "max_open_positions": 2,
+  "scan_interval_sec": 30,
+  "paper_balance": 1000.0,
+  "sound_alerts": true
+}
