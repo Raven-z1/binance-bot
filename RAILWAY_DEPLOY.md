@@ -66,6 +66,8 @@ git push -u origin main
    MAX_OPEN_POSITIONS=2
    SCAN_INTERVAL_SEC=30
    SOUND_ALERTS=true
+   # If deploying on Railway in US / restricted regions, route Binance requests through a proxy:
+   BINANCE_PROXY=http://username:password@proxy-host:port
    ```
 5. Click **Save Variables**. Railway will automatically redeploy with your settings active.
 

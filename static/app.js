@@ -109,6 +109,7 @@ const elScanIntPreview = document.getElementById("scanIntPreview");
 const elInputPaperBal = document.getElementById("inputPaperBal");
 const elInputApiKey = document.getElementById("inputApiKey");
 const elInputApiSecret = document.getElementById("inputApiSecret");
+const elInputProxy = document.getElementById("inputProxy");
 const elBtnSaveConfig = document.getElementById("btnSaveConfig");
 
 // Toast
@@ -347,6 +348,7 @@ elBtnSaveConfig.addEventListener("click", async () => {
     paper_balance: parseFloat(elInputPaperBal.value) || 1000.0,
     api_key: elInputApiKey.value.trim(),
     api_secret: elInputApiSecret.value.trim(),
+    proxy: elInputProxy ? elInputProxy.value.trim() : "",
     timeframe: botState.config.timeframe,
     auto_trade: botState.autoTrade
   };
@@ -809,6 +811,9 @@ function applyInitialStatus(data) {
   elMaxPosPreview.textContent = data.config.max_open_positions || 2;
   elInputScanInt.value = data.config.scan_interval_sec || 30;
   elScanIntPreview.textContent = `${data.config.scan_interval_sec || 30}s`;
+  if (elInputProxy && data.config && data.config.proxy) {
+    elInputProxy.value = data.config.proxy;
+  }
 
   elModeSelector.querySelectorAll(".mode-opt").forEach(o => {
     o.classList.toggle("active", o.dataset.mode === data.mode);

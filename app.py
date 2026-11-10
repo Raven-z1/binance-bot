@@ -47,6 +47,7 @@ class ConfigUpdateRequest(BaseModel):
     max_open_positions: int = 2
     scan_interval_sec: int = 30
     paper_balance: float = 1000.0
+    proxy: str = ""
 
 class TradeExecuteRequest(BaseModel):
     symbol: str

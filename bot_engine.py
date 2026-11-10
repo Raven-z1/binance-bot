@@ -16,7 +16,8 @@ class TradingBotEngine:
         self.client = BinanceFuturesClient(
             api_key=self.config.get("api_key", ""),
             api_secret=self.config.get("api_secret", ""),
-            mode=self.config.get("mode", "paper")
+            mode=self.config.get("mode", "paper"),
+            proxy=self.config.get("proxy", "")
         )
         self.client.paper_balance = self.config.get("paper_balance", 1000.0)
         
@@ -68,7 +69,8 @@ class TradingBotEngine:
             api_key=self.config.get("api_key", ""),
             api_secret=self.config.get("api_secret", ""),
             mode=self.config.get("mode", "paper"),
-            paper_balance=self.config.get("paper_balance")
+            paper_balance=self.config.get("paper_balance"),
+            proxy=self.config.get("proxy", "")
         )
         logger.info(f"Updated bot config. Mode: {self.client.mode}, AutoTrade: {self.config.get('auto_trade')}")
 
@@ -394,6 +396,7 @@ class TradingBotEngine:
                 "leverage": self.config.get("leverage", "auto"),
                 "max_open_positions": self.config.get("max_open_positions", 2),
                 "scan_interval_sec": self.config.get("scan_interval_sec", 30),
-                "mode": self.config.get("mode", "paper")
+                "mode": self.config.get("mode", "paper"),
+                "proxy": self.config.get("proxy", "")
             }
         }

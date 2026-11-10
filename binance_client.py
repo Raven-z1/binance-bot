@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import requests
 import threading
 import time
@@ -16,11 +17,33 @@ logger = logging.getLogger("binance_client")
 LIVE_API_URL = "https://fapi.binance.com"
 TESTNET_API_URL = "https://testnet.binancefuture.com"
 
+# Global proxy tracker (supports http, https, socks4, socks5)
+_global_proxy: Optional[str] = (
+    os.environ.get("BINANCE_PROXY") or
+    os.environ.get("PROXY_URL") or
+    os.environ.get("HTTPS_PROXY") or
+    os.environ.get("HTTP_PROXY")
+)
+
+def set_global_proxy(proxy: Optional[str]):
+    """Sets or clears the global proxy URL for all outgoing requests."""
+    global _global_proxy
+    _global_proxy = proxy.strip() if (proxy and proxy.strip()) else None
+    if hasattr(_thread_local, "session"):
+        try:
+            _thread_local.session.close()
+        except Exception:
+            pass
+        try:
+            delattr(_thread_local, "session")
+        except AttributeError:
+            pass
+
 # Thread-local storage for multithreaded scanner sessions
 _thread_local = threading.local()
 
 def _get_worker_session() -> requests.Session:
-    """Returns a thread-local requests.Session with dedicated connection pool."""
+    """Returns a thread-local requests.Session with dedicated connection pool and proxy."""
     if not hasattr(_thread_local, "session"):
         s = requests.Session()
         adapter = requests.adapters.HTTPAdapter(
@@ -29,6 +52,11 @@ def _get_worker_session() -> requests.Session:
             max_retries=1
         )
         s.mount("https://", adapter)
+        s.mount("http://", adapter)
+        p = _global_proxy or os.environ.get("BINANCE_PROXY") or os.environ.get("PROXY_URL") or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
+        if p:
+            p = p.strip()
+            s.proxies = {"http": p, "https": p}
         _thread_local.session = s
     return _thread_local.session
 
@@ -45,10 +73,20 @@ def _fetch_single_kline(sym: str, interval: str, limit: int) -> Tuple[str, Optio
     return sym, None
 
 class BinanceFuturesClient:
-    def __init__(self, api_key: str = "", api_secret: str = "", mode: str = "paper"):
+    def __init__(self, api_key: str = "", api_secret: str = "", mode: str = "paper", proxy: str = ""):
         self.api_key = api_key
         self.api_secret = api_secret
         self.mode = mode.lower() # "paper", "testnet", "live"
+        self.proxy = (
+            proxy or
+            os.environ.get("BINANCE_PROXY") or
+            os.environ.get("PROXY_URL") or
+            os.environ.get("HTTPS_PROXY") or
+            os.environ.get("HTTP_PROXY") or
+            ""
+        ).strip()
+        if self.proxy:
+            set_global_proxy(self.proxy)
         self.symbols_cache: Dict[str, Dict[str, Any]] = {}
         self.cache_time: float = 0
         
@@ -60,6 +98,19 @@ class BinanceFuturesClient:
         # Leverage brackets cache (symbol -> max supported leverage)
         self.leverage_brackets_cache: Dict[str, int] = {}
         self.brackets_cache_time: float = 0
+
+    def _create_session(self) -> aiohttp.ClientSession:
+        """Creates an aiohttp.ClientSession with proxy support (HTTP, HTTPS, SOCKS4, SOCKS5)."""
+        p = (self.proxy or _global_proxy or "").strip()
+        if p:
+            try:
+                from aiohttp_socks import ProxyConnector
+                connector = ProxyConnector.from_url(p)
+                return aiohttp.ClientSession(connector=connector)
+            except Exception as e:
+                logger.warning(f"Failed to use ProxyConnector with '{p}': {e}")
+                return aiohttp.ClientSession(trust_env=True)
+        return aiohttp.ClientSession(trust_env=True)
 
     def get_symbol_max_leverage(self, symbol: str) -> int:
         """Returns maximum supported leverage for a given symbol."""
@@ -96,7 +147,7 @@ class BinanceFuturesClient:
             try:
                 params, headers = self._sign_payload({})
                 url = f"{self.base_url}/fapi/v1/leverageBracket"
-                async with aiohttp.ClientSession() as session:
+                async with self._create_session() as session:
                     async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                         if resp.status == 200:
                             data = await resp.json()
@@ -124,12 +175,15 @@ class BinanceFuturesClient:
             return TESTNET_API_URL
         return LIVE_API_URL
 
-    def update_credentials(self, api_key: str, api_secret: str, mode: str, paper_balance: Optional[float] = None):
+    def update_credentials(self, api_key: str, api_secret: str, mode: str, paper_balance: Optional[float] = None, proxy: Optional[str] = None):
         self.api_key = api_key
         self.api_secret = api_secret
         self.mode = mode.lower()
         if paper_balance is not None:
             self.paper_balance = paper_balance
+        if proxy is not None:
+            self.proxy = proxy.strip()
+            set_global_proxy(self.proxy)
 
     def _sign_payload(self, params: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str]]:
         params["timestamp"] = int(time.time() * 1000)
@@ -155,7 +209,7 @@ class BinanceFuturesClient:
 
         url = f"{LIVE_API_URL}/fapi/v1/exchangeInfo"
         try:
-            async with aiohttp.ClientSession() as session:
+            async with self._create_session() as session:
                 async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     if resp.status != 200:
                         logger.error(f"Failed to fetch exchange info: {resp.status}")
@@ -241,7 +295,7 @@ class BinanceFuturesClient:
         url = f"{LIVE_API_URL}/fapi/v1/ticker/price"
         prices = {}
         try:
-            async with aiohttp.ClientSession() as session:
+            async with self._create_session() as session:
                 async with session.get(url, timeout=aiohttp.ClientTimeout(total=6)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
@@ -280,7 +334,7 @@ class BinanceFuturesClient:
         params, headers = self._sign_payload({})
         url = f"{self.base_url}/fapi/v2/account"
         try:
-            async with aiohttp.ClientSession() as session:
+            async with self._create_session() as session:
                 async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
                     data = await resp.json()
                     if resp.status == 200:
@@ -326,7 +380,7 @@ class BinanceFuturesClient:
         params, headers = self._sign_payload({"symbol": symbol, "leverage": leverage})
         url = f"{self.base_url}/fapi/v1/leverage"
         try:
-            async with aiohttp.ClientSession() as session:
+            async with self._create_session() as session:
                 async with session.post(url, headers=headers, data=params, timeout=aiohttp.ClientTimeout(total=6)) as resp:
                     data = await resp.json()
                     if resp.status == 200 and "leverage" in data:
@@ -419,7 +473,7 @@ class BinanceFuturesClient:
             "quantity": str(quantity)
         })
         
-        async with aiohttp.ClientSession() as session:
+        async with self._create_session() as session:
             try:
                 # 1. Market Entry
                 async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers, data=entry_payload, timeout=aiohttp.ClientTimeout(total=8)) as r1:
@@ -472,7 +526,7 @@ class BinanceFuturesClient:
         params, headers = self._sign_payload({})
         url = f"{self.base_url}/fapi/v2/positionRisk"
         try:
-            async with aiohttp.ClientSession() as session:
+            async with self._create_session() as session:
                 async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
@@ -534,7 +588,7 @@ class BinanceFuturesClient:
         # Cancel remaining open orders (SL/TP)
         cancel_params, cancel_headers = self._sign_payload({"symbol": symbol})
         
-        async with aiohttp.ClientSession() as session:
+        async with self._create_session() as session:
             try:
                 # Cancel open orders
                 await session.delete(f"{self.base_url}/fapi/v1/allOpenOrders", headers=cancel_headers, data=cancel_params)

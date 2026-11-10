@@ -25,6 +25,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "scan_interval_sec": 30,    # Seconds between automated scans
     "paper_balance": 1000.0,    # Simulated starting capital (USDT)
     "sound_alerts": True,
+    "proxy": "",                # HTTP / HTTPS / SOCKS5 proxy URL
 }
 
 def _apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -96,6 +97,11 @@ def _apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
     # Sound alerts
     if "SOUND_ALERTS" in os.environ:
         cfg["sound_alerts"] = os.environ["SOUND_ALERTS"].strip().lower() in ("true", "1", "yes", "on")
+
+    # Proxy URL (HTTP/HTTPS/SOCKS5)
+    proxy = os.environ.get("BINANCE_PROXY") or os.environ.get("PROXY_URL") or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
+    if proxy:
+        cfg["proxy"] = proxy.strip()
 
     return cfg
 
