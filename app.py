@@ -193,3 +193,12 @@ async def serve_index():
     if os.path.exists(index_file):
         return FileResponse(index_file)
     return HTMLResponse("<h1>Binance USD-M Bot UI Loading...</h1>")
+
+if __name__ == "__main__":
+    import uvicorn
+    try:
+        port = int(os.environ.get("PORT", 8000))
+    except (ValueError, TypeError):
+        port = 8000
+    host = os.environ.get("HOST", "0.0.0.0")
+    uvicorn.run("app:app", host=host, port=port)

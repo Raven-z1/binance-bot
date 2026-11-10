@@ -10,4 +10,5 @@ echo " Web UI running at: http://${HOST}:${PORT}"
 echo " Mobile optimized dashboard"
 echo "=========================================================="
 
-exec python3 -m uvicorn app:app --host "$HOST" --port "$PORT"
+export PORT HOST
+exec python3 app.py
