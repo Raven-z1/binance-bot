@@ -132,6 +132,11 @@ document.querySelectorAll(".nav-item").forEach(item => {
     elViewHistory.classList.toggle("active", tab === "History");
     elViewSettings.classList.toggle("active", tab === "Settings");
 
+    if (elAutoLaunchCard) {
+      elAutoLaunchCard.style.display = (tab === "Active") ? "block" : "none";
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+
     if (tab === "History") loadHistory();
     if (navigator.vibrate) navigator.vibrate(20);
   });
@@ -438,6 +443,9 @@ function renderSignals(signals) {
 
   const container = document.getElementById("signalsContainer");
   if (!container) return;
+
+  if (!signals || signals.length === 0) {
+    container.innerHTML = `
       <div class="empty-state">
         <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
           <circle cx="12" cy="12" r="10"></circle>
@@ -450,7 +458,7 @@ function renderSignals(signals) {
     return;
   }
 
-  elSignalsContainer.innerHTML = signals.map(s => {
+  container.innerHTML = signals.map(s => {
     const isLong = s.signal === "LONG";
     const sideClass = isLong ? "badge-long" : "badge-short";
     const patternLabel = isLong ? "R-G-G-G (LONG)" : "G-R-R-R (SHORT)";

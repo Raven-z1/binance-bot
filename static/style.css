@@ -1042,6 +1042,8 @@ input:checked + .slider:before {
 .bottom-nav {
   position: fixed;
   bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
   width: 100%;
   max-width: 460px;
   background: rgba(13, 18, 28, 0.94);
@@ -1052,6 +1054,7 @@ input:checked + .slider:before {
   grid-template-columns: repeat(3, 1fr);
   padding: 8px 4px calc(8px + var(--safe-bottom)) 4px;
   z-index: 100;
+  box-sizing: border-box;
 }
 
 .nav-item {
@@ -1063,9 +1066,15 @@ input:checked + .slider:before {
   color: var(--text-muted);
   text-decoration: none;
   cursor: pointer;
-  padding: 4px 0;
+  padding: 6px 0;
   transition: all 0.15s ease;
   position: relative;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+.nav-item * {
+  pointer-events: none;
 }
 
 .nav-item.active {
