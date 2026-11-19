@@ -98,7 +98,15 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
     # Long: SL = last closed low, TP = entry + (entry - SL) (1:1 ratio)
     # Short: SL = last closed high, TP = entry - (SL - entry) (1:1 ratio)
     entry_price = current_price
-    
+
+    # Entry price filter:
+    # Long: entry must not be below the last green candle's close
+    # Short: entry must not be above the last red candle's close
+    if signal_type == "LONG" and entry_price < last_closed["close"]:
+        return None
+    if signal_type == "SHORT" and entry_price > last_closed["close"]:
+        return None
+
     if signal_type == "LONG":
         sl_price = last_closed["low"]
         risk_dist = entry_price - sl_price
