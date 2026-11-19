@@ -74,14 +74,14 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
 
     last_closed = candle_details[-1]
     
-    # Filter: Last closed candle (High - Low) difference must be >= 1.0%
-    last_low = last_closed["low"]
-    last_high = last_closed["high"]
-    if last_low <= 0:
+    # Filter: Last closed candle |close - open| difference must be >= 0.7%
+    last_open = last_closed["open"]
+    last_close = last_closed["close"]
+    if last_open <= 0:
         return None
-    candle_range_pct = ((last_high - last_low) / last_low) * 100.0
-    if candle_range_pct < 1.0:
-        return None # Rejected: last candle range is below 1%
+    candle_range_pct = (abs(last_close - last_open) / last_open) * 100.0
+    if candle_range_pct < 0.7:
+        return None # Rejected: last candle body range is below 0.7%
 
     # 3rd Pattern:
     # Long: RED, GREEN, GREEN, GREEN
