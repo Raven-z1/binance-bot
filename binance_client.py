@@ -11,6 +11,7 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional, Tuple
+from strategy import format_price, format_qty
 
 logger = logging.getLogger("binance_client")
 
@@ -99,6 +100,13 @@ class BinanceFuturesClient:
         self.leverage_brackets_cache: Dict[str, int] = {}
         self.brackets_cache_time: float = 0
 
+        # Position mode cache (True = Dual Side / Hedge Mode, False = One-Way Mode)
+        self._dual_side_position: Optional[bool] = None
+        self._dual_side_cache_time: float = 0
+
+        # Live position TP/SL cache (symbol -> {"sl_price": float, "tp_price": float})
+        self.live_position_tpsl: Dict[str, Dict[str, float]] = {}
+
     def _create_session(self) -> aiohttp.ClientSession:
         """Creates an aiohttp.ClientSession with proxy support (HTTP, HTTPS, SOCKS4, SOCKS5)."""
         p = (self.proxy or _global_proxy or "").strip()
@@ -179,6 +187,9 @@ class BinanceFuturesClient:
         self.api_key = api_key
         self.api_secret = api_secret
         self.mode = mode.lower()
+        self._dual_side_position = None
+        self._dual_side_cache_time = 0
+        self.live_position_tpsl = {}
         if paper_balance is not None:
             self.paper_balance = paper_balance
         if proxy is not None:
@@ -403,6 +414,81 @@ class BinanceFuturesClient:
             logger.error(f"Failed setting leverage for {symbol}: {e}")
             return False, leverage
 
+    async def get_position_mode(self) -> bool:
+        """
+        Returns True if Dual-Side (Hedge Mode) is active on Binance, False for One-Way mode.
+        Caches the result for 5 minutes.
+        """
+        if self.mode == "paper" or not self.api_key or not self.api_secret:
+            return False
+
+        now = time.time()
+        if self._dual_side_position is not None and (now - self._dual_side_cache_time < 300):
+            return self._dual_side_position
+
+        params, headers = self._sign_payload({})
+        url = f"{self.base_url}/fapi/v1/positionSide/dual"
+        try:
+            async with self._create_session() as session:
+                async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        self._dual_side_position = bool(data.get("dualSidePosition", False))
+                        self._dual_side_cache_time = now
+                        logger.info(f"Binance Futures Position Mode: {'Hedge (Dual-Side)' if self._dual_side_position else 'One-Way'}")
+                        return self._dual_side_position
+                    else:
+                        err_text = await resp.text()
+                        logger.warning(f"Could not verify position mode (HTTP {resp.status}): {err_text}")
+        except Exception as e:
+            logger.error(f"Error checking position mode: {e}")
+
+        if self._dual_side_position is None:
+            self._dual_side_position = False
+        return self._dual_side_position
+
+    async def get_open_orders(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Fetches active open orders (including exchange SL/TP trigger orders) from Binance."""
+        if self.mode == "paper" or not self.api_key or not self.api_secret:
+            return []
+
+        req_params: Dict[str, Any] = {}
+        if symbol:
+            req_params["symbol"] = symbol
+        params, headers = self._sign_payload(req_params)
+        url = f"{self.base_url}/fapi/v1/openOrders"
+        try:
+            async with self._create_session() as session:
+                async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                    if resp.status == 200:
+                        return await resp.json()
+                    else:
+                        err = await resp.text()
+                        logger.warning(f"Failed to fetch open orders (HTTP {resp.status}): {err}")
+        except Exception as e:
+            logger.error(f"Error fetching open orders: {e}")
+        return []
+
+    async def cancel_all_open_orders(self, symbol: str) -> bool:
+        """Cancels all active open orders (SL/TP) for a symbol on Binance."""
+        if self.mode == "paper" or not self.api_key or not self.api_secret:
+            return True
+        params, headers = self._sign_payload({"symbol": symbol})
+        url = f"{self.base_url}/fapi/v1/allOpenOrders"
+        try:
+            async with self._create_session() as session:
+                async with session.delete(url, headers=headers, data=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                    if resp.status == 200:
+                        logger.info(f"Cancelled remaining open orders on Binance for {symbol}")
+                        return True
+                    else:
+                        err = await resp.text()
+                        logger.warning(f"Failed to cancel open orders for {symbol} (HTTP {resp.status}): {err}")
+                        return False
+        except Exception as e:
+            logger.error(f"Error canceling open orders for {symbol}: {e}")
+            return False
+
     async def execute_trade(
         self,
         symbol: str,
@@ -414,7 +500,7 @@ class BinanceFuturesClient:
         leverage: Any = "auto"
     ) -> Dict[str, Any]:
         """
-        Executes position entry along with SL and TP orders.
+        Executes position entry along with Exchange-level SL (STOP_MARKET) and TP (TAKE_PROFIT_MARKET) orders.
         """
         order_side = "BUY" if side == "LONG" else "SELL"
         close_side = "SELL" if side == "LONG" else "BUY"
@@ -465,43 +551,126 @@ class BinanceFuturesClient:
         _, set_lev = await self.set_leverage(symbol, actual_leverage)
         actual_leverage = set_lev
 
-        # Place MARKET entry order
-        entry_payload, headers = self._sign_payload({
+        # Fetch symbol metadata for precise tick/step formatting
+        meta = self.symbols_cache.get(symbol, {})
+        tick_size = float(meta.get("tickSize", 0.01))
+        step_size = float(meta.get("stepSize", 0.001))
+
+        str_qty = format_qty(quantity, step_size)
+        str_sl = format_price(sl_price, tick_size)
+        str_tp = format_price(tp_price, tick_size)
+
+        # Check Position Mode (Hedge Mode vs One-Way Mode)
+        is_dual = await self.get_position_mode()
+        pos_side = ("LONG" if side == "LONG" else "SHORT") if is_dual else "BOTH"
+
+        # 1. Market Entry Order
+        entry_params: Dict[str, Any] = {
             "symbol": symbol,
             "side": order_side,
             "type": "MARKET",
-            "quantity": str(quantity)
-        })
-        
+            "quantity": str_qty
+        }
+        if is_dual:
+            entry_params["positionSide"] = pos_side
+
+        entry_payload, headers = self._sign_payload(entry_params)
+
         async with self._create_session() as session:
             try:
-                # 1. Market Entry
+                # Place Market Entry
                 async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers, data=entry_payload, timeout=aiohttp.ClientTimeout(total=8)) as r1:
                     entry_res = await r1.json()
                     if r1.status != 200:
-                        return {"success": False, "error": entry_res.get("msg", str(entry_res))}
-                
-                # 2. Stop Loss Order
-                sl_payload, headers_sl = self._sign_payload({
+                        err_msg = entry_res.get("msg", str(entry_res))
+                        logger.error(f"Entry order failed for {symbol}: {err_msg}")
+                        return {"success": False, "error": f"Entry order failed: {err_msg}"}
+
+                logger.info(f"[EXCHANGE] Market entry filled for {symbol} {side} qty={str_qty}")
+
+                # 2. Place Exchange Stop Loss Order (STOP_MARKET)
+                sl_params: Dict[str, Any] = {
                     "symbol": symbol,
                     "side": close_side,
                     "type": "STOP_MARKET",
-                    "stopPrice": str(sl_price),
-                    "closePosition": "true"
-                })
+                    "stopPrice": str_sl,
+                    "closePosition": "true",
+                    "workingType": "MARK_PRICE"
+                }
+                if is_dual:
+                    sl_params["positionSide"] = pos_side
+
+                sl_payload, headers_sl = self._sign_payload(sl_params)
                 async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers_sl, data=sl_payload, timeout=aiohttp.ClientTimeout(total=8)) as r2:
                     sl_res = await r2.json()
+                    if r2.status != 200:
+                        logger.warning(f"Exchange STOP_MARKET (closePosition) failed for {symbol}: {sl_res.get('msg')}. Retrying with reduceOnly fallback...")
+                        sl_fb_params: Dict[str, Any] = {
+                            "symbol": symbol,
+                            "side": close_side,
+                            "type": "STOP_MARKET",
+                            "stopPrice": str_sl,
+                            "quantity": str_qty,
+                            "workingType": "MARK_PRICE"
+                        }
+                        if is_dual:
+                            sl_fb_params["positionSide"] = pos_side
+                        else:
+                            sl_fb_params["reduceOnly"] = "true"
+                        sl_fb_payload, headers_sl_fb = self._sign_payload(sl_fb_params)
+                        async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers_sl_fb, data=sl_fb_payload, timeout=aiohttp.ClientTimeout(total=8)) as r2_fb:
+                            sl_res = await r2_fb.json()
+                            if r2_fb.status != 200:
+                                logger.error(f"Stop Loss order failed on exchange for {symbol}: {sl_res.get('msg', str(sl_res))}")
+                            else:
+                                logger.info(f"[EXCHANGE] Stop Loss placed (reduceOnly) on {symbol} at {str_sl}")
+                    else:
+                        logger.info(f"[EXCHANGE] Stop Loss placed (closePosition) on {symbol} at {str_sl}")
 
-                # 3. Take Profit Order
-                tp_payload, headers_tp = self._sign_payload({
+                # 3. Place Exchange Take Profit Order (TAKE_PROFIT_MARKET)
+                tp_params: Dict[str, Any] = {
                     "symbol": symbol,
                     "side": close_side,
                     "type": "TAKE_PROFIT_MARKET",
-                    "stopPrice": str(tp_price),
-                    "closePosition": "true"
-                })
+                    "stopPrice": str_tp,
+                    "closePosition": "true",
+                    "workingType": "MARK_PRICE"
+                }
+                if is_dual:
+                    tp_params["positionSide"] = pos_side
+
+                tp_payload, headers_tp = self._sign_payload(tp_params)
                 async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers_tp, data=tp_payload, timeout=aiohttp.ClientTimeout(total=8)) as r3:
                     tp_res = await r3.json()
+                    if r3.status != 200:
+                        logger.warning(f"Exchange TAKE_PROFIT_MARKET (closePosition) failed for {symbol}: {tp_res.get('msg')}. Retrying with reduceOnly fallback...")
+                        tp_fb_params: Dict[str, Any] = {
+                            "symbol": symbol,
+                            "side": close_side,
+                            "type": "TAKE_PROFIT_MARKET",
+                            "stopPrice": str_tp,
+                            "quantity": str_qty,
+                            "workingType": "MARK_PRICE"
+                        }
+                        if is_dual:
+                            tp_fb_params["positionSide"] = pos_side
+                        else:
+                            tp_fb_params["reduceOnly"] = "true"
+                        tp_fb_payload, headers_tp_fb = self._sign_payload(tp_fb_params)
+                        async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers_tp_fb, data=tp_fb_payload, timeout=aiohttp.ClientTimeout(total=8)) as r3_fb:
+                            tp_res = await r3_fb.json()
+                            if r3_fb.status != 200:
+                                logger.error(f"Take Profit order failed on exchange for {symbol}: {tp_res.get('msg', str(tp_res))}")
+                            else:
+                                logger.info(f"[EXCHANGE] Take Profit placed (reduceOnly) on {symbol} at {str_tp}")
+                    else:
+                        logger.info(f"[EXCHANGE] Take Profit placed (closePosition) on {symbol} at {str_tp}")
+
+                # Cache target SL/TP values for immediate UI rendering
+                self.live_position_tpsl[symbol] = {
+                    "sl_price": float(str_sl),
+                    "tp_price": float(str_tp)
+                }
 
                 return {
                     "success": True,
@@ -516,7 +685,7 @@ class BinanceFuturesClient:
                 return {"success": False, "error": str(e)}
 
     async def get_open_positions(self) -> List[Dict[str, Any]]:
-        """Fetch list of currently open positions with live PnL."""
+        """Fetch list of currently open positions with live PnL and active exchange SL/TP."""
         if self.mode == "paper":
             return list(self.paper_positions.values())
 
@@ -530,33 +699,77 @@ class BinanceFuturesClient:
                 async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
+                        active_data = [p for p in data if abs(float(p.get("positionAmt", 0))) > 0]
+                        if not active_data:
+                            return []
+
+                        # Query active open orders on the exchange to match real exchange SL / TP
+                        open_orders = await self.get_open_orders()
+                        orders_by_symbol: Dict[str, List[Dict[str, Any]]] = {}
+                        for o in open_orders:
+                            s = o.get("symbol")
+                            if s:
+                                orders_by_symbol.setdefault(s, []).append(o)
+
                         active = []
-                        for p in data:
+                        for p in active_data:
                             amt = float(p.get("positionAmt", 0))
-                            if abs(amt) > 0:
-                                entry = float(p.get("entryPrice", 0))
-                                mark = float(p.get("markPrice", 0))
-                                unPnl = float(p.get("unRealizedProfit", 0))
-                                active.append({
-                                    "id": f"{p['symbol']}_{p.get('updateTime', 0)}",
-                                    "symbol": p["symbol"],
-                                    "side": "LONG" if amt > 0 else "SHORT",
-                                    "quantity": abs(amt),
-                                    "entry_price": entry,
-                                    "current_price": mark,
-                                    "leverage": int(p.get("leverage", 10)),
-                                    "unrealized_pnl": round(unPnl, 2),
-                                    "pnl_pct": round((unPnl / (abs(amt) * entry / int(p.get("leverage", 10)))) * 100.0, 2) if entry > 0 else 0.0,
-                                    "liquidation_price": float(p.get("liquidationPrice", 0)),
-                                    "status": "OPEN"
-                                })
+                            sym = p["symbol"]
+                            entry = float(p.get("entryPrice", 0))
+                            mark = float(p.get("markPrice", 0))
+                            unPnl = float(p.get("unRealizedProfit", 0))
+                            lev = int(p.get("leverage", 10))
+
+                            # Find exchange SL and TP from open trigger orders
+                            sl_price = 0.0
+                            tp_price = 0.0
+                            sym_orders = orders_by_symbol.get(sym, [])
+                            for o in sym_orders:
+                                o_type = o.get("type", "")
+                                stop_p = float(o.get("stopPrice", 0) or 0)
+                                if stop_p > 0:
+                                    if "STOP" in o_type:
+                                        sl_price = stop_p
+                                    elif "TAKE_PROFIT" in o_type:
+                                        tp_price = stop_p
+
+                            # Fallback to locally cached TP/SL if open orders didn't return them yet
+                            if sl_price <= 0 and sym in self.live_position_tpsl:
+                                sl_price = self.live_position_tpsl[sym].get("sl_price", 0.0)
+                            if tp_price <= 0 and sym in self.live_position_tpsl:
+                                tp_price = self.live_position_tpsl[sym].get("tp_price", 0.0)
+
+                            if sl_price > 0 or tp_price > 0:
+                                self.live_position_tpsl[sym] = {
+                                    "sl_price": sl_price,
+                                    "tp_price": tp_price
+                                }
+
+                            margin_val = (abs(amt) * entry / lev) if lev > 0 else (abs(amt) * entry)
+                            pnl_pct = round((unPnl / margin_val) * 100.0, 2) if margin_val > 0 else 0.0
+
+                            active.append({
+                                "id": f"{sym}_{p.get('updateTime', 0)}",
+                                "symbol": sym,
+                                "side": "LONG" if amt > 0 else "SHORT",
+                                "quantity": abs(amt),
+                                "entry_price": entry,
+                                "current_price": mark,
+                                "sl_price": sl_price,
+                                "tp_price": tp_price,
+                                "leverage": lev,
+                                "unrealized_pnl": round(unPnl, 2),
+                                "pnl_pct": pnl_pct,
+                                "liquidation_price": float(p.get("liquidationPrice", 0)),
+                                "status": "OPEN"
+                            })
                         return active
         except Exception as e:
             logger.error(f"Error fetching open positions: {e}")
         return []
 
     async def close_position(self, symbol: str) -> Dict[str, Any]:
-        """Closes an active position immediately at market price."""
+        """Closes an active position immediately at market price and cancels all open trigger orders."""
         if self.mode == "paper":
             if symbol in self.paper_positions:
                 pos = self.paper_positions.pop(symbol)
@@ -574,27 +787,39 @@ class BinanceFuturesClient:
         positions = await self.get_open_positions()
         target = next((p for p in positions if p["symbol"] == symbol), None)
         if not target:
+            # Cancel any stray open trigger orders for safety
+            await self.cancel_all_open_orders(symbol)
+            self.live_position_tpsl.pop(symbol, None)
             return {"success": False, "error": "Position not found"}
 
         close_side = "SELL" if target["side"] == "LONG" else "BUY"
-        params, headers = self._sign_payload({
+        is_dual = await self.get_position_mode()
+
+        meta = self.symbols_cache.get(symbol, {})
+        step_size = float(meta.get("stepSize", 0.001))
+        str_qty = format_qty(target["quantity"], step_size)
+
+        # 1. Cancel remaining open orders (SL/TP) on Binance first
+        await self.cancel_all_open_orders(symbol)
+
+        # 2. Market close order
+        close_params: Dict[str, Any] = {
             "symbol": symbol,
             "side": close_side,
             "type": "MARKET",
-            "quantity": str(target["quantity"]),
-            "reduceOnly": "true"
-        })
+            "quantity": str_qty
+        }
+        if is_dual:
+            close_params["positionSide"] = target["side"]
+        else:
+            close_params["reduceOnly"] = "true"
 
-        # Cancel remaining open orders (SL/TP)
-        cancel_params, cancel_headers = self._sign_payload({"symbol": symbol})
-        
+        params, headers = self._sign_payload(close_params)
         async with self._create_session() as session:
             try:
-                # Cancel open orders
-                await session.delete(f"{self.base_url}/fapi/v1/allOpenOrders", headers=cancel_headers, data=cancel_params)
-                # Close position
-                async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers, data=params) as resp:
+                async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers, data=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
                     data = await resp.json()
+                    self.live_position_tpsl.pop(symbol, None)
                     return {"success": resp.status == 200, "result": data}
             except Exception as e:
                 return {"success": False, "error": str(e)}

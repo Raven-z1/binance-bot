@@ -33,6 +33,9 @@ class TradingBotEngine:
         # Trade log / history (closed trades)
         self.trade_history: List[Dict[str, Any]] = []
         
+        # Track live positions between ticks for exchange trigger exit detection
+        self._tracked_live_positions: Dict[str, Dict[str, Any]] = {}
+
         # Cooldown tracker to avoid immediately re-entering the same symbol
         self.last_traded_times: Dict[str, float] = {}
         
@@ -349,6 +352,60 @@ class TradingBotEngine:
 
         positions = await self.client.get_open_positions()
         capital = await self.client.get_account_capital()
+
+        # Handle live/testnet position exit detection & order cleanup
+        if self.client.mode != "paper":
+            current_symbols = {p["symbol"] for p in positions}
+            # Detect any previously tracked live positions that have closed
+            for sym, prev_pos in list(self._tracked_live_positions.items()):
+                if sym not in current_symbols:
+                    logger.info(f"[LIVE TRIGGER] Position on {sym} closed on Binance. Cleaning up open trigger orders...")
+                    await self.client.cancel_all_open_orders(sym)
+                    self.client.live_position_tpsl.pop(sym, None)
+                    
+                    exit_event = {
+                        "symbol": sym,
+                        "side": prev_pos.get("side", ""),
+                        "status": "CLOSED",
+                        "entry_price": prev_pos.get("entry_price", 0),
+                        "exit_price": prev_pos.get("current_price", 0),
+                        "realized_pnl": prev_pos.get("unrealized_pnl", 0),
+                        "pnl": prev_pos.get("unrealized_pnl", 0),
+                        "exit_time": int(time.time() * 1000)
+                    }
+                    self.trade_history.append(exit_event)
+                    await self.broadcast("position_exit", exit_event)
+
+            self._tracked_live_positions = {p["symbol"]: p for p in positions}
+
+            # Safety fallback: If market price touched SL or TP but trigger was missed or delayed
+            for p in positions:
+                sym = p["symbol"]
+                curr_p = p.get("current_price", 0)
+                sl = p.get("sl_price", 0)
+                tp = p.get("tp_price", 0)
+                side = p.get("side", "")
+                if curr_p > 0 and sl > 0 and tp > 0:
+                    should_close = False
+                    reason = ""
+                    if side == "LONG":
+                        if curr_p <= sl:
+                            should_close = True
+                            reason = f"Safety SL hit ({curr_p} <= {sl})"
+                        elif curr_p >= tp:
+                            should_close = True
+                            reason = f"Safety TP hit ({curr_p} >= {tp})"
+                    elif side == "SHORT":
+                        if curr_p >= sl:
+                            should_close = True
+                            reason = f"Safety SL hit ({curr_p} >= {sl})"
+                        elif curr_p <= tp:
+                            should_close = True
+                            reason = f"Safety TP hit ({curr_p} <= {tp})"
+
+                    if should_close:
+                        logger.info(f"[SAFETY EXIT] {sym} {reason} - closing position now...")
+                        await self.close_position(sym)
         
         await self.broadcast("market_tick", {
             "positions": positions,

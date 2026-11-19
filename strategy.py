@@ -17,6 +17,22 @@ def round_to_tick(value: float, tick: float) -> float:
     ticked = round(value / tick) * tick
     return round(ticked, precision)
 
+def format_price(value: float, tick: float) -> str:
+    """Formats a price to exact decimal string matching tickSize without scientific notation."""
+    if tick <= 0:
+        return f"{value:.8f}".rstrip("0").rstrip(".")
+    precision = max(0, int(round(-math.log10(tick)))) if tick < 1 else 0
+    ticked = round(value / tick) * tick
+    return f"{ticked:.{precision}f}"
+
+def format_qty(value: float, step: float) -> str:
+    """Formats a quantity to exact decimal string matching stepSize without scientific notation."""
+    if step <= 0:
+        return f"{value:.8f}".rstrip("0").rstrip(".")
+    precision = max(0, int(round(-math.log10(step)))) if step < 1 else 0
+    stepped = math.floor(value / step) * step
+    return f"{stepped:.{precision}f}"
+
 def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
     """
     Analyzes kline data for the 4-candle pattern.
