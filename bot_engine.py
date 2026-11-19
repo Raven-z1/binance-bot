@@ -136,7 +136,7 @@ class TradingBotEngine:
             except Exception as e:
                 logger.error(f"Error in scan loop: {e}", exc_info=True)
             
-            interval = max(10, int(self.config.get("scan_interval_sec", 30)))
+            interval = max(25, int(self.config.get("scan_interval_sec", 45)))
             await asyncio.sleep(interval)
 
     async def _monitor_loop(self):
@@ -146,7 +146,7 @@ class TradingBotEngine:
                 await self.update_positions_and_pnl()
             except Exception as e:
                 logger.error(f"Error in monitor loop: {e}")
-            await asyncio.sleep(2.5)
+            await asyncio.sleep(5.0)
 
     async def run_market_scan(self) -> List[Dict[str, Any]]:
         """
@@ -178,8 +178,8 @@ class TradingBotEngine:
             conf_lev = self.config.get("leverage", "auto")
             timeframe = self.config.get("timeframe", "5m")
 
-            # 3. Fetch klines using dedicated multithreaded worker pool
-            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=5, max_workers=40)
+            # 3. Fetch klines using dedicated multithreaded worker pool (20 workers to prevent rate-limit bursts)
+            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=5, max_workers=20)
             
             detected_signals: List[Dict[str, Any]] = []
 

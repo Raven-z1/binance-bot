@@ -22,7 +22,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "leverage": "auto",         # Auto based on max supported per symbol (e.g. BTC 125x, ETH 100x)
     "auto_trade": False,        # If true, bot automatically executes on new signals
     "max_open_positions": 2,    # Default 2 concurrent open positions
-    "scan_interval_sec": 30,    # Seconds between automated scans
+    "scan_interval_sec": 45,    # Seconds between automated scans (balanced for Binance rate limits)
     "paper_balance": 1000.0,    # Simulated starting capital (USDT)
     "sound_alerts": True,
     "proxy": "",                # HTTP / HTTPS / SOCKS5 proxy URL

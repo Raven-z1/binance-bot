@@ -69,6 +69,8 @@ def _fetch_single_kline(sym: str, interval: str, limit: int) -> Tuple[str, Optio
         resp = s.get(url, timeout=4)
         if resp.status_code == 200:
             return sym, resp.json()
+        elif resp.status_code in (429, 418):
+            time.sleep(1.0)
     except Exception:
         pass
     return sym, None
@@ -106,6 +108,13 @@ class BinanceFuturesClient:
 
         # Live position TP/SL cache (symbol -> {"sl_price": float, "tp_price": float})
         self.live_position_tpsl: Dict[str, Dict[str, float]] = {}
+
+        # Account capital cache (to prevent hitting rate limits on account polling)
+        self._account_capital_cache: Dict[str, Any] = {}
+        self._account_capital_time: float = 0
+
+        # Timestamp tracker for order queries per symbol
+        self._algo_orders_queried_time: Dict[str, float] = {}
 
     def _create_session(self) -> aiohttp.ClientSession:
         """Creates an aiohttp.ClientSession with proxy support (HTTP, HTTPS, SOCKS4, SOCKS5)."""
@@ -283,7 +292,7 @@ class BinanceFuturesClient:
         symbols: List[str],
         interval: str = "15m",
         limit: int = 5,
-        max_workers: int = 40
+        max_workers: int = 20
     ) -> Dict[str, List[Any]]:
         """
         Multithreaded market scanner using ThreadPoolExecutor with dedicated OS worker threads.
@@ -316,10 +325,10 @@ class BinanceFuturesClient:
             logger.error(f"Error fetching ticker prices: {e}")
         return prices
 
-    async def get_account_capital(self) -> Dict[str, Any]:
+    async def get_account_capital(self, force: bool = False) -> Dict[str, Any]:
         """
         Fetches total capital, available balance, and unrealized PnL.
-        Works for Live, Testnet, or Paper mode.
+        Works for Live, Testnet, or Paper mode. Caches for 15 seconds to prevent rate limits.
         """
         if self.mode == "paper":
             unrealized = sum(p.get("unrealized_pnl", 0.0) for p in self.paper_positions.values())
@@ -330,6 +339,11 @@ class BinanceFuturesClient:
                 "unrealized_pnl": round(unrealized, 2),
                 "mode": "paper"
             }
+
+        # Check in-memory cache to save API weight
+        now = time.time()
+        if not force and self._account_capital_cache and (now - self._account_capital_time < 15):
+            return self._account_capital_cache
 
         # Real Live or Testnet
         if not self.api_key or not self.api_secret:
@@ -352,14 +366,20 @@ class BinanceFuturesClient:
                         wallet = float(data.get("totalWalletBalance", 0.0))
                         avail = float(data.get("availableBalance", 0.0))
                         unrealized = float(data.get("totalUnrealizedProfit", 0.0))
-                        return {
+                        res = {
                             "total_capital": round(wallet + unrealized, 2),
                             "wallet_balance": round(wallet, 2),
                             "available_balance": round(avail, 2),
                             "unrealized_pnl": round(unrealized, 2),
                             "mode": self.mode
                         }
+                        self._account_capital_cache = res
+                        self._account_capital_time = now
+                        return res
                     else:
+                        if self._account_capital_cache:
+                            logger.warning(f"Binance account fetch returned status {resp.status}, using cached data.")
+                            return self._account_capital_cache
                         logger.error(f"Binance account error: {data}")
                         return {
                             "total_capital": 0.0,
@@ -370,6 +390,8 @@ class BinanceFuturesClient:
                             "mode": self.mode
                         }
         except Exception as e:
+            if self._account_capital_cache:
+                return self._account_capital_cache
             logger.error(f"Exception fetching account: {e}")
             return {
                 "total_capital": 0.0,
@@ -741,20 +763,7 @@ class BinanceFuturesClient:
                         if not active_data:
                             return []
 
-                        # Query active open orders from both Algo (SL/TP) and regular endpoints
-                        open_algo_orders = await self.get_open_algo_orders()
-                        open_reg_orders = await self.get_open_orders()
-
-                        orders_by_symbol: Dict[str, List[Dict[str, Any]]] = {}
-                        for o in open_algo_orders:
-                            s = o.get("symbol")
-                            if s:
-                                orders_by_symbol.setdefault(s, []).append(o)
-                        for o in open_reg_orders:
-                            s = o.get("symbol")
-                            if s:
-                                orders_by_symbol.setdefault(s, []).append(o)
-
+                        now = time.time()
                         active = []
                         for p in active_data:
                             amt = float(p.get("positionAmt", 0))
@@ -765,38 +774,39 @@ class BinanceFuturesClient:
                             lev = int(p.get("leverage", 10))
                             side = "LONG" if amt > 0 else "SHORT"
 
-                            # Find exchange SL and TP from open trigger / algo orders
-                            sl_price = 0.0
-                            tp_price = 0.0
-                            sym_orders = orders_by_symbol.get(sym, [])
-                            for o in sym_orders:
-                                o_type = str(o.get("orderType") or o.get("type") or "").upper()
-                                trigger_p = float(o.get("triggerPrice") or o.get("stopPrice") or 0)
-                                if trigger_p <= 0:
-                                    continue
+                            cached_tpsl = self.live_position_tpsl.get(sym, {})
+                            sl_price = cached_tpsl.get("sl_price", 0.0)
+                            tp_price = cached_tpsl.get("tp_price", 0.0)
 
-                                if "STOP" in o_type:
-                                    sl_price = trigger_p
-                                elif "TAKE_PROFIT" in o_type:
-                                    tp_price = trigger_p
-                                else:
-                                    # Identify by price position relative to entry
-                                    if side == "LONG":
-                                        if trigger_p < entry and sl_price == 0:
-                                            sl_price = trigger_p
-                                        elif trigger_p > entry and tp_price == 0:
-                                            tp_price = trigger_p
-                                    else: # SHORT
-                                        if trigger_p > entry and sl_price == 0:
-                                            sl_price = trigger_p
-                                        elif trigger_p < entry and tp_price == 0:
-                                            tp_price = trigger_p
+                            # Only fetch open algo orders if missing SL/TP or every 30s for this specific symbol (weight 1)
+                            last_query = self._algo_orders_queried_time.get(sym, 0)
+                            if (sl_price <= 0 or tp_price <= 0 or (now - last_query > 30)):
+                                self._algo_orders_queried_time[sym] = now
+                                try:
+                                    sym_orders = await self.get_open_algo_orders(symbol=sym)
+                                    for o in sym_orders:
+                                        o_type = str(o.get("orderType") or o.get("type") or "").upper()
+                                        trigger_p = float(o.get("triggerPrice") or o.get("stopPrice") or 0)
+                                        if trigger_p <= 0:
+                                            continue
 
-                            # Fallback to locally cached TP/SL if open orders didn't return them yet
-                            if sl_price <= 0 and sym in self.live_position_tpsl:
-                                sl_price = self.live_position_tpsl[sym].get("sl_price", 0.0)
-                            if tp_price <= 0 and sym in self.live_position_tpsl:
-                                tp_price = self.live_position_tpsl[sym].get("tp_price", 0.0)
+                                        if "STOP" in o_type:
+                                            sl_price = trigger_p
+                                        elif "TAKE_PROFIT" in o_type:
+                                            tp_price = trigger_p
+                                        else:
+                                            if side == "LONG":
+                                                if trigger_p < entry and sl_price == 0:
+                                                    sl_price = trigger_p
+                                                elif trigger_p > entry and tp_price == 0:
+                                                    tp_price = trigger_p
+                                            else:
+                                                if trigger_p > entry and sl_price == 0:
+                                                    sl_price = trigger_p
+                                                elif trigger_p < entry and tp_price == 0:
+                                                    tp_price = trigger_p
+                                except Exception as e:
+                                    logger.warning(f"Could not fetch algo orders for {sym}: {e}")
 
                             if sl_price > 0 or tp_price > 0:
                                 self.live_position_tpsl[sym] = {

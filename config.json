@@ -7,7 +7,7 @@
   "leverage": "auto",
   "auto_trade": true,
   "max_open_positions": 2,
-  "scan_interval_sec": 30,
+  "scan_interval_sec": 45,
   "paper_balance": 1000.0,
   "sound_alerts": true
 }
