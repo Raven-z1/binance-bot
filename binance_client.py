@@ -107,7 +107,7 @@ class BinanceFuturesClient:
         self._dual_side_cache_time: float = 0
 
         # Live position TP/SL cache (symbol -> {"sl_price": float, "tp_price": float})
-        self.live_position_tpsl: Dict[str, Dict[str, float]] = {}
+        self.live_position_tpsl: Dict[str, Dict[str, float]] = self._load_tpsl_cache()
 
         # Account capital cache (to prevent hitting rate limits on account polling)
         self._account_capital_cache: Dict[str, Any] = {}
@@ -115,6 +115,26 @@ class BinanceFuturesClient:
 
         # Timestamp tracker for order queries per symbol
         self._algo_orders_queried_time: Dict[str, float] = {}
+
+    _TPSL_CACHE_FILE = os.path.join(os.path.dirname(__file__), ".tpsl_cache.json")
+
+    def _load_tpsl_cache(self) -> Dict[str, Dict[str, float]]:
+        """Load persisted TP/SL cache from disk (survives server restarts)."""
+        try:
+            if os.path.exists(self._TPSL_CACHE_FILE):
+                with open(self._TPSL_CACHE_FILE, "r") as f:
+                    return json.load(f)
+        except Exception:
+            pass
+        return {}
+
+    def _save_tpsl_cache(self):
+        """Persist TP/SL cache to disk."""
+        try:
+            with open(self._TPSL_CACHE_FILE, "w") as f:
+                json.dump(self.live_position_tpsl, f)
+        except Exception:
+            pass
 
     def _create_session(self) -> aiohttp.ClientSession:
         """Creates an aiohttp.ClientSession with proxy support (HTTP, HTTPS, SOCKS4, SOCKS5)."""
@@ -731,6 +751,7 @@ class BinanceFuturesClient:
                     "sl_price": float(str_sl),
                     "tp_price": float(str_tp)
                 }
+                self._save_tpsl_cache()
 
                 return {
                     "success": True,
@@ -808,11 +829,28 @@ class BinanceFuturesClient:
                                 except Exception as e:
                                     logger.warning(f"Could not fetch algo orders for {sym}: {e}")
 
+                                # Fallback: also check regular open orders for SL/TP
+                                if sl_price <= 0 or tp_price <= 0:
+                                    try:
+                                        reg_orders = await self.get_open_orders(symbol=sym)
+                                        for o in reg_orders:
+                                            o_type = str(o.get("type") or "").upper()
+                                            trigger_p = float(o.get("stopPrice") or 0)
+                                            if trigger_p <= 0:
+                                                continue
+                                            if "STOP" in o_type and sl_price <= 0:
+                                                sl_price = trigger_p
+                                            elif "TAKE_PROFIT" in o_type and tp_price <= 0:
+                                                tp_price = trigger_p
+                                    except Exception as e:
+                                        logger.warning(f"Could not fetch regular orders for {sym}: {e}")
+
                             if sl_price > 0 or tp_price > 0:
                                 self.live_position_tpsl[sym] = {
                                     "sl_price": sl_price,
                                     "tp_price": tp_price
                                 }
+                                self._save_tpsl_cache()
 
                             margin_val = (abs(amt) * entry / lev) if lev > 0 else (abs(amt) * entry)
                             pnl_pct = round((unPnl / margin_val) * 100.0, 2) if margin_val > 0 else 0.0
@@ -859,6 +897,7 @@ class BinanceFuturesClient:
             # Cancel any stray open trigger orders for safety
             await self.cancel_all_open_orders(symbol)
             self.live_position_tpsl.pop(symbol, None)
+            self._save_tpsl_cache()
             return {"success": False, "error": "Position not found"}
 
         close_side = "SELL" if target["side"] == "LONG" else "BUY"
@@ -889,6 +928,7 @@ class BinanceFuturesClient:
                 async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers, data=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
                     data = await resp.json()
                     self.live_position_tpsl.pop(symbol, None)
+                    self._save_tpsl_cache()
                     return {"success": resp.status == 200, "result": data}
             except Exception as e:
                 return {"success": False, "error": str(e)}

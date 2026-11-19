@@ -436,6 +436,9 @@ function renderCandleGlyphs(colors) {
 
 // Render Signals
 function renderSignals(signals) {
+  // Update botState and persist to localStorage
+  botState.signals = signals;
+  localStorage.setItem('signals', JSON.stringify(signals));
   botState.signals = signals || [];
   if (elSummarySignalsCount) elSummarySignalsCount.textContent = botState.signals.length;
   if (elSummaryTf) elSummaryTf.textContent = botState.config.timeframe || selectedTf;
@@ -842,4 +845,33 @@ async function initApp() {
   connectWebSocket();
 }
 
+// Merge stored signals from previous session to preserve TP/SL across reload
+function mergeStoredSignals(fetched) {
+  try {
+    const stored = JSON.parse(localStorage.getItem('signals') || '[]');
+    const map = new Map(stored.map(s => [s.symbol, s]));
+    return fetched.map(sig => {
+      const storedSig = map.get(sig.symbol);
+      if (storedSig && storedSig.tp_price && storedSig.sl_price) {
+        // Preserve TP/SL if present in stored version
+        sig.tp_price = storedSig.tp_price;
+        sig.sl_price = storedSig.sl_price;
+      }
+      return sig;
+    });
+  } catch (_) { return fetched; }
+}
+
+async function initApp() {
+  try {
+    const res = await fetch("/api/status");
+    const data = await res.json();
+    // Preserve TP/SL from previous page load
+    if (data.signals) data.signals = mergeStoredSignals(data.signals);
+    applyInitialStatus(data);
+  } catch (e) {}
+  connectWebSocket();
+}
+
 window.addEventListener("DOMContentLoaded", initApp);
+
