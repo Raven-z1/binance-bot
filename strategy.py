@@ -107,23 +107,28 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
     if signal_type == "SHORT" and entry_price > last_closed["close"]:
         return None
 
-    if signal_type == "LONG":
+    # Flip position side: LONG pattern → enter SHORT, SHORT pattern → enter LONG
+    # Filters above still use original signal_type (unchanged)
+    trade_side = "SHORT" if signal_type == "LONG" else "LONG"
+
+    # TP / SL calculated for the flipped side (1:1 ratio)
+    if trade_side == "LONG":
         sl_price = last_closed["low"]
         risk_dist = entry_price - sl_price
         if risk_dist <= 0:
-            return None # Invalid: current entry is at or below SL
+            return None
         tp_price = entry_price + risk_dist
         risk_pct = (risk_dist / entry_price) * 100.0
     else: # SHORT
         sl_price = last_closed["high"]
         risk_dist = sl_price - entry_price
         if risk_dist <= 0:
-            return None # Invalid: current entry is at or above SL
+            return None
         tp_price = entry_price - risk_dist
         risk_pct = (risk_dist / entry_price) * 100.0
 
     return {
-        "signal": signal_type,
+        "signal": trade_side,
         "entry_price": entry_price,
         "sl_price": sl_price,
         "tp_price": tp_price,
