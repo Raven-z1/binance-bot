@@ -74,36 +74,31 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
 
     last_closed = candle_details[-1]
     
-    # Filter: Last closed candle |close - open| difference must be >= 0.7%
     last_open = last_closed["open"]
     last_close = last_closed["close"]
-    if last_open <= 0:
-        return None
-    candle_range_pct = (abs(last_close - last_open) / last_open) * 100.0
-    if candle_range_pct < 0.7:
-        return None # Rejected: last candle body range is below 0.7%
+    candle_range_pct = (abs(last_close - last_open) / last_open * 100.0) if last_open > 0 else 0.0
 
-    # Pattern: Only SHORT positions (RED, GREEN, GREEN, GREEN)
-    if colors != ["RED", "GREEN", "GREEN", "GREEN"]:
+    # Pattern: Only SHORT positions (GREEN, RED, RED, RED)
+    if colors != ["GREEN", "RED", "RED", "RED"]:
         return None
 
     entry_price = current_price
-
-    # Entry price filter: entry must be lower than (or equal to) the last green candle's close
-    if entry_price > last_closed["close"]:
-        return None
-
-    # Enters SHORT: TP = last closed low, SL = 1:1 risk distance above entry
-    trade_side = "SHORT"
-    tp_price = last_closed["low"]
-    risk_dist = entry_price - tp_price
+    sl_price = last_closed["high"]
+    risk_dist = sl_price - entry_price
     if risk_dist <= 0:
+        return None # Price at or above SL
+
+    # TP: 1:1 risk ratio below entry
+    tp_price = entry_price - risk_dist
+    if tp_price <= 0:
         return None
-    sl_price = entry_price + risk_dist
+
     risk_pct = (risk_dist / entry_price) * 100.0
+    if risk_pct < 1.0:
+        return None  # Entry to SL distance must be at least 1%
 
     return {
-        "signal": trade_side,
+        "signal": "SHORT",
         "entry_price": entry_price,
         "sl_price": sl_price,
         "tp_price": tp_price,
