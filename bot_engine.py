@@ -237,8 +237,8 @@ class TradingBotEngine:
                 }
                 detected_signals.append(signal_entry)
 
-            # Sort signals by closest risk percentage
-            detected_signals.sort(key=lambda s: s["risk_pct"])
+            # Prioritize SHORT signals first, then sort by lowest risk percentage
+            detected_signals.sort(key=lambda s: (0 if s.get("signal") == "SHORT" else 1, s["risk_pct"]))
             self.active_signals = detected_signals
             self.last_scan_duration = round(time.time() - t0, 2)
             self.last_scan_time = time.time()

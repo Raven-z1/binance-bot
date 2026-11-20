@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import os
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,8 +37,8 @@ class StartAutoRequest(BaseModel):
     max_open_positions: int = 2
 
 class ConfigUpdateRequest(BaseModel):
-    api_key: str = ""
-    api_secret: str = ""
+    api_key: Optional[str] = None
+    api_secret: Optional[str] = None
     mode: str = "paper"
     timeframe: str = "5m"
     risk_percent: float = 5.0
@@ -149,7 +149,8 @@ async def close_position(req: ClosePositionRequest):
 
 @app.post("/api/config")
 async def update_settings(req: ConfigUpdateRequest):
-    engine.update_config(req.dict())
+    update_data = {k: v for k, v in req.dict().items() if v is not None}
+    engine.update_config(update_data)
     await engine.broadcast("config_updated", engine.config)
     return {"success": True, "config": engine.config}
 

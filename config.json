@@ -1,6 +1,4 @@
 {
-  "api_key": "",
-  "api_secret": "",
   "mode": "paper",
   "timeframe": "5m",
   "risk_percent": 5.0,

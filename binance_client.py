@@ -213,11 +213,13 @@ class BinanceFuturesClient:
         return LIVE_API_URL
 
     def update_credentials(self, api_key: str, api_secret: str, mode: str, paper_balance: Optional[float] = None, proxy: Optional[str] = None):
-        # Only reset caches if credentials or mode actually changed
-        creds_changed = (api_key != self.api_key or api_secret != self.api_secret or mode.lower() != self.mode)
-        self.api_key = api_key
-        self.api_secret = api_secret
-        self.mode = mode.lower()
+        target_key = api_key if api_key else self.api_key
+        target_secret = api_secret if api_secret else self.api_secret
+        target_mode = mode.lower() if mode else self.mode
+        creds_changed = (target_key != self.api_key or target_secret != self.api_secret or target_mode != self.mode)
+        self.api_key = target_key
+        self.api_secret = target_secret
+        self.mode = target_mode
         if creds_changed:
             self._dual_side_position = None
             self._dual_side_cache_time = 0

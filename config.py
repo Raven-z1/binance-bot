@@ -123,11 +123,14 @@ def load_config() -> Dict[str, Any]:
 def save_config(config_data: Dict[str, Any]) -> Dict[str, Any]:
     """Save configuration to config.json and update current configuration."""
     current = load_config()
-    current.update(config_data)
+    filtered = {k: v for k, v in config_data.items() if k not in ("api_key", "api_secret") or v}
+    current.update(filtered)
+    current = _apply_env_overrides(current)
     config_file = os.environ.get("CONFIG_PATH", CONFIG_FILE)
     try:
+        to_save = {k: v for k, v in current.items() if k not in ("api_key", "api_secret")}
         with open(config_file, "w") as f:
-            json.dump(current, f, indent=2)
+            json.dump(to_save, f, indent=2)
     except Exception as e:
         logger.warning(f"Could not persist config to {config_file}: {e}")
     return current
