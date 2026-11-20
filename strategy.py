@@ -113,18 +113,18 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
 
     # TP / SL calculated for the flipped side (1:1 ratio)
     if trade_side == "LONG":
-        sl_price = last_closed["low"]
-        risk_dist = entry_price - sl_price
+        tp_price = last_closed["high"]
+        risk_dist = tp_price - entry_price
         if risk_dist <= 0:
             return None
-        tp_price = entry_price + risk_dist
+        sl_price = entry_price - risk_dist
         risk_pct = (risk_dist / entry_price) * 100.0
     else: # SHORT
-        sl_price = last_closed["high"]
-        risk_dist = sl_price - entry_price
+        tp_price = last_closed["low"]
+        risk_dist = entry_price - tp_price
         if risk_dist <= 0:
             return None
-        tp_price = entry_price - risk_dist
+        sl_price = entry_price + risk_dist
         risk_pct = (risk_dist / entry_price) * 100.0
 
     return {
