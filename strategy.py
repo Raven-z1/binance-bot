@@ -83,49 +83,24 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
     if candle_range_pct < 0.7:
         return None # Rejected: last candle body range is below 0.7%
 
-    # 3rd Pattern:
-    # Long: RED, GREEN, GREEN, GREEN
-    # Short: GREEN, RED, RED, RED
-    signal_type = None
-    if colors == ["RED", "GREEN", "GREEN", "GREEN"]:
-        signal_type = "LONG"
-    elif colors == ["GREEN", "RED", "RED", "RED"]:
-        signal_type = "SHORT"
-    else:
+    # Pattern: Only SHORT positions (RED, GREEN, GREEN, GREEN)
+    if colors != ["RED", "GREEN", "GREEN", "GREEN"]:
         return None
 
-    # 4. TP / SL calculation:
-    # Long: SL = last closed low, TP = entry + (entry - SL) (1:1 ratio)
-    # Short: SL = last closed high, TP = entry - (SL - entry) (1:1 ratio)
     entry_price = current_price
 
-    # Entry price filter:
-    # Long: entry must not be below the last green candle's close
-    # Short: entry must not be above the last red candle's close
-    if signal_type == "LONG" and entry_price < last_closed["close"]:
-        return None
-    if signal_type == "SHORT" and entry_price > last_closed["close"]:
+    # Entry price filter: entry must be lower than (or equal to) the last green candle's close
+    if entry_price > last_closed["close"]:
         return None
 
-    # Flip position side: LONG pattern → enter SHORT, SHORT pattern → enter LONG
-    # Filters above still use original signal_type (unchanged)
-    trade_side = "SHORT" if signal_type == "LONG" else "LONG"
-
-    # TP / SL calculated for the flipped side (1:1 ratio)
-    if trade_side == "LONG":
-        tp_price = last_closed["high"]
-        risk_dist = tp_price - entry_price
-        if risk_dist <= 0:
-            return None
-        sl_price = entry_price - risk_dist
-        risk_pct = (risk_dist / entry_price) * 100.0
-    else: # SHORT
-        tp_price = last_closed["low"]
-        risk_dist = entry_price - tp_price
-        if risk_dist <= 0:
-            return None
-        sl_price = entry_price + risk_dist
-        risk_pct = (risk_dist / entry_price) * 100.0
+    # Enters SHORT: TP = last closed low, SL = 1:1 risk distance above entry
+    trade_side = "SHORT"
+    tp_price = last_closed["low"]
+    risk_dist = entry_price - tp_price
+    if risk_dist <= 0:
+        return None
+    sl_price = entry_price + risk_dist
+    risk_pct = (risk_dist / entry_price) * 100.0
 
     return {
         "signal": trade_side,
