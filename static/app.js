@@ -448,7 +448,7 @@ function renderSignals(signals) {
           <path d="m16 12-4-4-4 4M12 8v8"></path>
         </svg>
         <div class="empty-title">No Matching Patterns</div>
-        <div class="empty-desc">Waiting for G-R-R-R (SHORT) on ${botState.config.timeframe}</div>
+        <div class="empty-desc">Waiting for G-R-R-R (SHORT) or R-G-G-G (LONG) on ${botState.config.timeframe}</div>
       </div>
     `;
     return;
@@ -457,7 +457,7 @@ function renderSignals(signals) {
   container.innerHTML = signals.map(s => {
     const isLong = s.signal === "LONG";
     const sideClass = isLong ? "badge-long" : "badge-short";
-    const patternLabel = "G-R-R-R (SHORT)";
+    const patternLabel = isLong ? "R-G-G-G (LONG)" : "G-R-R-R (SHORT)";
     
     return `
       <div class="signal-card" data-symbol="${s.symbol}">
