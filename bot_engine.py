@@ -163,10 +163,11 @@ class TradingBotEngine:
         self.is_scanning = True
         t0 = time.time()
         try:
-            # 1. Fetch exchange symbols
+            # 1. Fetch exchange symbols and 24h ticker price changes
             symbols_meta = await self.client.get_exchange_info()
             symbols = list(symbols_meta.keys())
             self.scanned_pairs_count = len(symbols)
+            tickers_24h = await self.client.get_24h_tickers()
 
             # 2. Fetch account capital for risk sizing
             account_data = await self.client.get_account_capital()
@@ -230,6 +231,8 @@ class TradingBotEngine:
                     "leverage": sym_leverage,
                     "risk_dist": analysis["risk_dist"],
                     "risk_pct": round(analysis["risk_pct"], 2),
+                    "change_24h": round(tickers_24h.get(sym, 0.0), 2),
+                    "mover_pct": round(abs(tickers_24h.get(sym, 0.0)), 2),
                     "colors": analysis["colors"],
                     "ratio": "1:1",
                     "timestamp": int(time.time() * 1000),
@@ -237,8 +240,8 @@ class TradingBotEngine:
                 }
                 detected_signals.append(signal_entry)
 
-            # Prioritize widest risk percentage first
-            detected_signals.sort(key=lambda s: s["risk_pct"], reverse=True)
+            # Prioritize top movers first (largest absolute 24h price change, ignoring sign)
+            detected_signals.sort(key=lambda s: s.get("mover_pct", 0.0), reverse=True)
             self.active_signals = detected_signals
             self.last_scan_duration = round(time.time() - t0, 2)
             self.last_scan_time = time.time()

@@ -495,7 +495,7 @@ function renderSignals(signals) {
 
         <div class="card-bottom">
           <div class="risk-summary">
-            Qty: <span class="risk-hl">${s.quantity}</span> | 
+            ${s.change_24h !== undefined ? `24h: <span class="risk-hl" style="color:${s.change_24h >= 0 ? 'var(--green)' : 'var(--red)'}">${s.change_24h >= 0 ? '+' : ''}${s.change_24h}%</span> | ` : ''}Qty: <span class="risk-hl">${s.quantity}</span> | 
             Lev: <span class="risk-hl">${s.leverage || 'Auto'}x</span> | 
             Risk: <span class="risk-hl">$${s.actual_risk_dollars}</span> (${s.actual_risk_pct}%)
           </div>

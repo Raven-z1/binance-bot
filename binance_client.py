@@ -351,6 +351,24 @@ class BinanceFuturesClient:
             logger.error(f"Error fetching ticker prices: {e}")
         return prices
 
+    async def get_24h_tickers(self) -> Dict[str, float]:
+        """Fetch 24h price change percentage for all tickers."""
+        url = f"{LIVE_API_URL}/fapi/v1/ticker/24hr"
+        changes = {}
+        try:
+            async with self._create_session() as session:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        for item in data:
+                            try:
+                                changes[item["symbol"]] = float(item.get("priceChangePercent", 0.0))
+                            except (ValueError, TypeError):
+                                pass
+        except Exception as e:
+            logger.error(f"Error fetching 24h tickers: {e}")
+        return changes
+
     async def get_account_capital(self, force: bool = False) -> Dict[str, Any]:
         """
         Fetches total capital, available balance, and unrealized PnL.
