@@ -1,6 +1,10 @@
 import math
 from typing import Dict, Any, List, Optional, Tuple
 
+# Stop loss distance from entry price, in percent.
+# Take profit mirrors the same distance on the other side (fixed 1:1 R:R).
+SL_DISTANCE_PCT = 1.0
+
 def round_to_step(value: float, step: float) -> float:
     """Rounds down a value to the nearest step size."""
     if step <= 0:
@@ -82,26 +86,24 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
 
     if colors == ["GREEN", "RED", "RED", "RED"]:
         signal_side = "SHORT"
-        sl_price = last_closed["high"]
+        # SL sits a fixed distance ABOVE entry
+        sl_price = entry_price * (1.0 + SL_DISTANCE_PCT / 100.0)
         risk_dist = sl_price - entry_price
-        if risk_dist <= 0:
-            return None  # Price at or above SL
         tp_price = entry_price - risk_dist
         if tp_price <= 0:
             return None
     elif colors == ["RED", "GREEN", "GREEN", "GREEN"]:
         signal_side = "LONG"
-        sl_price = last_closed["low"]
+        # SL sits a fixed distance BELOW entry
+        sl_price = entry_price * (1.0 - SL_DISTANCE_PCT / 100.0)
         risk_dist = entry_price - sl_price
-        if risk_dist <= 0:
-            return None  # Price at or below SL
         tp_price = entry_price + risk_dist
     else:
         return None
 
     risk_pct = (risk_dist / entry_price) * 100.0
-    if risk_pct < 1.0:
-        return None  # Entry to SL distance must be at least 1%
+    if risk_pct <= 0:
+        return None  # Guard against a zero/negative SL distance
 
     return {
         "signal": signal_side,

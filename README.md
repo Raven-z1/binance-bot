@@ -34,12 +34,13 @@ A high-performance automated trading bot and mobile-first dashboard for **Binanc
 - Scans all **520+ USDT perpetual pairs concurrently in ~2 seconds**.
 
 ### 5. Stop Loss (SL) & Take Profit (TP)
+- Stop loss is a **fixed 1% distance from entry** (`SL_DISTANCE_PCT` in `strategy.py`).
 - **LONG**:
-  - `SL` = Low of the last closed candle (`Candle 4 Low`).
-  - `TP` = `Entry + (Entry - SL)` (**1:1 Risk/Reward Ratio**).
+  - `SL` = `Entry × 0.99` (**1% below entry**).
+  - `TP` = `Entry + (Entry - SL)` (**1:1 Risk/Reward Ratio**, i.e. 1% above entry).
 - **SHORT**:
-  - `SL` = High of the last closed candle (`Candle 4 High`).
-  - `TP` = `Entry - (SL - Entry)` (**1:1 Risk/Reward Ratio**).
+  - `SL` = `Entry × 1.01` (**1% above entry**).
+  - `TP` = `Entry - (SL - Entry)` (**1:1 Risk/Reward Ratio**, i.e. 1% below entry).
 
 ### 6. 5% Capital Risk Position Sizing Formula
 - Automatically fetches current wallet balance / capital.
