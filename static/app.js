@@ -559,7 +559,7 @@ function renderPositions(positions) {
           <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
         </svg>
         <div class="empty-title">No Open Positions</div>
-        <div class="empty-desc">Auto-pilot is active: scanning 520+ pairs (multithreaded) for patterns with last candle range ≥ 1%</div>
+        <div class="empty-desc">Auto-pilot is active: scanning 520+ pairs (multithreaded) for 4-candle patterns</div>
       </div>
     `;
     return;

@@ -233,7 +233,6 @@ class TradingBotEngine:
                     "actual_risk_dollars": sizing["actual_risk_dollars"],
                     "actual_risk_pct": sizing["actual_risk_pct"],
                     "leverage": sym_leverage,
-                    "risk_dist": analysis["risk_dist"],
                     "risk_pct": round(analysis["risk_pct"], 2),
                     "change_24h": round(tickers_24h.get(sym, 0.0), 2),
                     "mover_pct": round(abs(tickers_24h.get(sym, 0.0)), 2),

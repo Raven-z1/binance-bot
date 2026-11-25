@@ -7,10 +7,6 @@ SL_DISTANCE_PCT = 1.0
 RR_RATIO = 1.3
 RR_LABEL = f"1:{RR_RATIO:g}"
 
-# Minimum required distance (%) between entry price and the 4th closed candle's
-# wick (low for LONG, high for SHORT) to filter out narrow-range setups.
-MIN_WICK_DISTANCE_PCT = 1.0
-
 def round_to_step(value: float, step: float) -> float:
     """Rounds down a value to the nearest step size."""
     if step <= 0:
@@ -90,43 +86,30 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
 
     entry_price = current_price
 
+    if entry_price <= 0 or SL_DISTANCE_PCT <= 0:
+        return None
+
     if colors == ["RED", "GREEN", "GREEN", "GREEN"]:
         signal_side = "SHORT"
-        wick_dist = last_closed["high"] - entry_price
         # SL sits a fixed distance ABOVE entry
         sl_price = entry_price * (1.0 + SL_DISTANCE_PCT / 100.0)
-        risk_dist = sl_price - entry_price
-        tp_price = entry_price - (risk_dist * RR_RATIO)
+        tp_price = entry_price * (1.0 - (SL_DISTANCE_PCT * RR_RATIO) / 100.0)
         if tp_price <= 0:
             return None
     elif colors == ["GREEN", "RED", "RED", "RED"]:
         signal_side = "LONG"
-        wick_dist = entry_price - last_closed["low"]
         # SL sits a fixed distance BELOW entry
         sl_price = entry_price * (1.0 - SL_DISTANCE_PCT / 100.0)
-        risk_dist = entry_price - sl_price
-        tp_price = entry_price + (risk_dist * RR_RATIO)
+        tp_price = entry_price * (1.0 + (SL_DISTANCE_PCT * RR_RATIO) / 100.0)
     else:
         return None
-
-    if entry_price <= 0:
-        return None
-
-    wick_dist_pct = (wick_dist / entry_price) * 100.0
-    if wick_dist_pct < MIN_WICK_DISTANCE_PCT:
-        return None  # Reject narrow setups: entry to 4th candle wick must be >= 1%
-
-    risk_pct = (risk_dist / entry_price) * 100.0
-    if risk_pct <= 0:
-        return None  # Guard against a zero/negative SL distance
 
     return {
         "signal": signal_side,
         "entry_price": entry_price,
         "sl_price": sl_price,
         "tp_price": tp_price,
-        "risk_dist": risk_dist,
-        "risk_pct": risk_pct,
+        "risk_pct": SL_DISTANCE_PCT,
         "candle_range_pct": round(candle_range_pct, 2),
         "ratio": RR_LABEL,
         "colors": colors,

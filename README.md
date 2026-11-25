@@ -18,17 +18,13 @@ A high-performance automated trading bot and mobile-first dashboard for **Binanc
   - `klines[-2]` = Candle 4 (Last Closed Candle)
   - `klines[-1]` = Currently open unclosed candle (**strictly excluded** from pattern evaluation).
 
-### 3. Pattern Detection & Volatility Filter
+### 3. Pattern Detection
 - **LONG Setup**: 
   - Pattern: `RED` ➔ `GREEN` ➔ `GREEN` ➔ `GREEN`
   - Validates `Close > Open` for candles 2, 3, 4, and `Close < Open` for candle 1.
 - **SHORT Setup**: 
   - Pattern: `GREEN` ➔ `RED` ➔ `RED` ➔ `RED`
   - Validates `Close < Open` for candles 2, 3, 4, and `Close > Open` for candle 1.
-- **Range Filter (Entry to 4th Candle Wick ≥ 1%)**:
-  - **LONG**: `((Entry - 4th Candle Low) / Entry) * 100.0 >= 1.0%`
-  - **SHORT**: `((4th Candle High - Entry) / Entry) * 100.0 >= 1.0%`
-  - Filters out narrow-range setups while keeping SL fixed at 1% and TP at 1.3% (1:1.3 R:R).
 
 ### 4. Multithreaded Scanning Engine
 - Uses **`ThreadPoolExecutor` with 40 native worker threads** and thread-local connection-pooled HTTP sessions.
