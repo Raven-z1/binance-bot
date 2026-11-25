@@ -28,20 +28,20 @@ A high-performance automated trading bot and mobile-first dashboard for **Binanc
 - **Range Filter (Entry to 4th Candle Wick ≥ 1%)**:
   - **LONG**: `((Entry - 4th Candle Low) / Entry) * 100.0 >= 1.0%`
   - **SHORT**: `((4th Candle High - Entry) / Entry) * 100.0 >= 1.0%`
-  - Filters out narrow-range setups while keeping SL/TP fixed at 1% from entry.
+  - Filters out narrow-range setups while keeping SL fixed at 1% and TP at 1.3% (1:1.3 R:R).
 
 ### 4. Multithreaded Scanning Engine
 - Uses **`ThreadPoolExecutor` with 40 native worker threads** and thread-local connection-pooled HTTP sessions.
 - Scans all **520+ USDT perpetual pairs concurrently in ~2 seconds**.
 
 ### 5. Stop Loss (SL) & Take Profit (TP)
-- Stop loss is a **fixed 1% distance from entry** (`SL_DISTANCE_PCT` in `strategy.py`).
+- Stop loss is a **fixed 1% distance from entry** (`SL_DISTANCE_PCT` in `strategy.py`), with Take Profit at **`1:1.3` Risk/Reward** (`RR_RATIO` in `strategy.py`).
 - **LONG**:
   - `SL` = `Entry × 0.99` (**1% below entry**).
-  - `TP` = `Entry + (Entry - SL)` (**1:1 Risk/Reward Ratio**, i.e. 1% above entry).
+  - `TP` = `Entry + (Entry - SL) × 1.3` (**1:1.3 Risk/Reward Ratio**, i.e. 1.3% above entry).
 - **SHORT**:
   - `SL` = `Entry × 1.01` (**1% above entry**).
-  - `TP` = `Entry - (SL - Entry)` (**1:1 Risk/Reward Ratio**, i.e. 1% below entry).
+  - `TP` = `Entry - (SL - Entry) × 1.3` (**1:1.3 Risk/Reward Ratio**, i.e. 1.3% below entry).
 
 ### 6. 5% Capital Risk Position Sizing Formula
 - Automatically fetches current wallet balance / capital.

@@ -158,7 +158,7 @@ class TradingBotEngine:
         1. Fetch all USDT symbols.
         2. Fetch last 5 klines (last 4 closed + 1 open) concurrently.
         3. Identify 4-candle patterns (Red, Green, Green, Green -> LONG / Green, Red, Red, Red -> SHORT).
-        4. Calculate SL, TP (1:1 ratio) and 5% Capital Risk Position Sizing.
+        4. Calculate SL, TP (1:1.3 ratio) and 5% Capital Risk Position Sizing.
         5. Auto-execute if auto_trade is enabled.
         """
         if self.is_scanning:
@@ -238,7 +238,7 @@ class TradingBotEngine:
                     "change_24h": round(tickers_24h.get(sym, 0.0), 2),
                     "mover_pct": round(abs(tickers_24h.get(sym, 0.0)), 2),
                     "colors": analysis["colors"],
-                    "ratio": "1:1",
+                    "ratio": analysis.get("ratio", "1:1.3"),
                     "timestamp": int(time.time() * 1000),
                     "status": "DETECTED"
                 }

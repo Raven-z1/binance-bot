@@ -488,7 +488,7 @@ function renderSignals(signals) {
             <div class="price-val sl">$${formatPrice(s.sl_price)}</div>
           </div>
           <div class="price-item">
-            <div class="price-lbl">TP (1:1)</div>
+            <div class="price-lbl">TP (${s.ratio || '1:1.3'})</div>
             <div class="price-val tp">$${formatPrice(s.tp_price)}</div>
           </div>
         </div>
