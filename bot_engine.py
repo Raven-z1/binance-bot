@@ -10,6 +10,10 @@ from strategy import analyze_candles, calculate_position_size
 logger = logging.getLogger("bot_engine")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
+# Number of most-recent closed trades checked for symbol cooldown.
+# A signal is skipped if its symbol appears anywhere in this window.
+COOLDOWN_HISTORY_COUNT = 5
+
 class TradingBotEngine:
     def __init__(self):
         self.config = load_config()
@@ -263,6 +267,14 @@ class TradingBotEngine:
         finally:
             self.is_scanning = False
 
+    def _cooldown_symbols(self) -> set:
+        """Symbols appearing in the last COOLDOWN_HISTORY_COUNT closed trades."""
+        return {
+            t.get("symbol")
+            for t in self.trade_history[-COOLDOWN_HISTORY_COUNT:]
+            if t.get("symbol")
+        }
+
     async def _check_and_auto_execute(self, signals: List[Dict[str, Any]]):
         """Automatically executes trades for new signals if capacity allows."""
         open_positions = await self.client.get_open_positions()
@@ -274,11 +286,20 @@ class TradingBotEngine:
             return
 
         now = time.time()
+        cooldown_symbols = self._cooldown_symbols()
         for sig in signals:
             if available_slots <= 0:
                 break
             sym = sig["symbol"]
             if sym in open_symbols:
+                continue
+
+            # Cooldown: skip symbols already present in the last N closed trades
+            if sym in cooldown_symbols:
+                logger.info(
+                    f"[COOLDOWN] Skipping {sym} {sig['signal']}: symbol is in the last "
+                    f"{COOLDOWN_HISTORY_COUNT} closed trades"
+                )
                 continue
 
             # Don't re-enter the same symbol within 5 minutes
