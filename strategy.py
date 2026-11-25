@@ -97,10 +97,15 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
         if tp_price <= 0:
             return None
     elif colors == ["GREEN", "RED", "RED", "RED"]:
-        signal_side = "LONG"
+        signal_side = "SHORT"
         # SL sits a fixed distance BELOW entry
-        sl_price = entry_price * (1.0 - SL_DISTANCE_PCT / 100.0)
-        tp_price = entry_price * (1.0 + (SL_DISTANCE_PCT * RR_RATIO) / 100.0)
+        #Long
+        #sl_price = entry_price * (1.0 - SL_DISTANCE_PCT / 100.0)
+        #tp_price = entry_price * (1.0 + (SL_DISTANCE_PCT * RR_RATIO) / 100.0)
+        sl_price = entry_price * (1.0 + SL_DISTANCE_PCT / 100.0)
+        tp_price = entry_price * (1.0 - (SL_DISTANCE_PCT * RR_RATIO) / 100.0)
+        if tp_price <= 0:
+            return None
     else:
         return None
 
