@@ -183,8 +183,8 @@ class TradingBotEngine:
             conf_lev = self.config.get("leverage", "auto")
             timeframe = self.config.get("timeframe", "5m")
 
-            # 3. Fetch klines using dedicated multithreaded worker pool (20 workers to prevent rate-limit bursts)
-            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=5, max_workers=20)
+            # 3. Fetch klines using dedicated multithreaded worker pool (throttled to avoid rate-limit bursts)
+            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=5, max_workers=10)
             
             detected_signals: List[Dict[str, Any]] = []
 
@@ -278,6 +278,9 @@ class TradingBotEngine:
     async def _check_and_auto_execute(self, signals: List[Dict[str, Any]]):
         """Automatically executes trades for new signals if capacity allows."""
         open_positions = await self.client.get_open_positions()
+        if self.client.mode != "paper" and not self.client.last_positions_fetch_ok:
+            logger.warning("Skipping auto-execution: could not verify open positions from Binance.")
+            return
         open_symbols = {p["symbol"] for p in open_positions}
         max_positions = int(self.config.get("max_open_positions", 2))
 
@@ -379,6 +382,15 @@ class TradingBotEngine:
 
         # Handle live/testnet position exit detection & order cleanup
         if self.client.mode != "paper":
+            if not self.client.last_positions_fetch_ok:
+                # Never treat a failed API call (e.g. HTTP 418/429 or timeout) as closed positions;
+                # doing so would falsely mark active positions closed and cancel their SL/TP orders.
+                await self.broadcast("market_tick", {
+                    "positions": positions,
+                    "capital": capital
+                })
+                return
+
             current_symbols = {p["symbol"] for p in positions}
             # Detect any previously tracked live positions that have closed
             for sym, prev_pos in list(self._tracked_live_positions.items()):
