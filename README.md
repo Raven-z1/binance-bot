@@ -25,9 +25,10 @@ A high-performance automated trading bot and mobile-first dashboard for **Binanc
 - **SHORT Setup**: 
   - Pattern: `GREEN` ➔ `RED` ➔ `RED` ➔ `RED`
   - Validates `Close < Open` for candles 2, 3, 4, and `Close > Open` for candle 1.
-- **Volatility Filter (Last Candle Range ≥ 1%)**:
-  - `((Last Candle High - Last Candle Low) / Last Candle Low) * 100.0 >= 1.0%`
-  - Filters out flat, low-volatility candles so trades are only triggered on significant price expansion.
+- **Range Filter (Entry to 4th Candle Wick ≥ 1%)**:
+  - **LONG**: `((Entry - 4th Candle Low) / Entry) * 100.0 >= 1.0%`
+  - **SHORT**: `((4th Candle High - Entry) / Entry) * 100.0 >= 1.0%`
+  - Filters out narrow-range setups while keeping SL/TP fixed at 1% from entry.
 
 ### 4. Multithreaded Scanning Engine
 - Uses **`ThreadPoolExecutor` with 40 native worker threads** and thread-local connection-pooled HTTP sessions.

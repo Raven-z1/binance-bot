@@ -5,6 +5,10 @@ from typing import Dict, Any, List, Optional, Tuple
 # Take profit mirrors the same distance on the other side (fixed 1:1 R:R).
 SL_DISTANCE_PCT = 1.0
 
+# Minimum required distance (%) between entry price and the 4th closed candle's
+# wick (low for LONG, high for SHORT) to filter out narrow-range setups.
+MIN_WICK_DISTANCE_PCT = 1.0
+
 def round_to_step(value: float, step: float) -> float:
     """Rounds down a value to the nearest step size."""
     if step <= 0:
@@ -86,6 +90,7 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
 
     if colors == ["GREEN", "RED", "RED", "RED"]:
         signal_side = "SHORT"
+        wick_dist = last_closed["high"] - entry_price
         # SL sits a fixed distance ABOVE entry
         sl_price = entry_price * (1.0 + SL_DISTANCE_PCT / 100.0)
         risk_dist = sl_price - entry_price
@@ -94,12 +99,20 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
             return None
     elif colors == ["RED", "GREEN", "GREEN", "GREEN"]:
         signal_side = "LONG"
+        wick_dist = entry_price - last_closed["low"]
         # SL sits a fixed distance BELOW entry
         sl_price = entry_price * (1.0 - SL_DISTANCE_PCT / 100.0)
         risk_dist = entry_price - sl_price
         tp_price = entry_price + risk_dist
     else:
         return None
+
+    if entry_price <= 0:
+        return None
+
+    wick_dist_pct = (wick_dist / entry_price) * 100.0
+    if wick_dist_pct < MIN_WICK_DISTANCE_PCT:
+        return None  # Reject narrow setups: entry to 4th candle wick must be >= 1%
 
     risk_pct = (risk_dist / entry_price) * 100.0
     if risk_pct <= 0:
