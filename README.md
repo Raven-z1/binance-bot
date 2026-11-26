@@ -18,26 +18,28 @@ A high-performance automated trading bot and mobile-first dashboard for **Binanc
   - `klines[-2]` = Candle 4 (Last Closed Candle)
   - `klines[-1]` = Currently open unclosed candle (**strictly excluded** from pattern evaluation).
 
-### 3. Pattern Detection
+### 3. Pattern Detection & Volatility Filter
 - **LONG Setup**: 
   - Pattern: `RED` ➔ `GREEN` ➔ `GREEN` ➔ `GREEN`
   - Validates `Close > Open` for candles 2, 3, 4, and `Close < Open` for candle 1.
 - **SHORT Setup**: 
   - Pattern: `GREEN` ➔ `RED` ➔ `RED` ➔ `RED`
   - Validates `Close < Open` for candles 2, 3, 4, and `Close > Open` for candle 1.
+- **Volatility Filter (Last Candle Range ≥ 1%)**:
+  - `((Last Candle High - Last Candle Low) / Last Candle Low) * 100.0 >= 1.0%`
+  - Filters out flat, low-volatility candles so trades are only triggered on significant price expansion.
 
 ### 4. Multithreaded Scanning Engine
 - Uses **`ThreadPoolExecutor` with 40 native worker threads** and thread-local connection-pooled HTTP sessions.
 - Scans all **520+ USDT perpetual pairs concurrently in ~2 seconds**.
 
 ### 5. Stop Loss (SL) & Take Profit (TP)
-- Stop loss is a **fixed 1% distance from entry** (`SL_DISTANCE_PCT` in `strategy.py`), with Take Profit at **`1:1.3` Risk/Reward** (`RR_RATIO` in `strategy.py`).
 - **LONG**:
-  - `SL` = `Entry × 0.99` (**1% below entry**).
-  - `TP` = `Entry + (Entry - SL) × 1.3` (**1:1.3 Risk/Reward Ratio**, i.e. 1.3% above entry).
+  - `SL` = Low of the last closed candle (`Candle 4 Low`).
+  - `TP` = `Entry + (Entry - SL)` (**1:1 Risk/Reward Ratio**).
 - **SHORT**:
-  - `SL` = `Entry × 1.01` (**1% above entry**).
-  - `TP` = `Entry - (SL - Entry) × 1.3` (**1:1.3 Risk/Reward Ratio**, i.e. 1.3% below entry).
+  - `SL` = High of the last closed candle (`Candle 4 High`).
+  - `TP` = `Entry - (SL - Entry)` (**1:1 Risk/Reward Ratio**).
 
 ### 6. 5% Capital Risk Position Sizing Formula
 - Automatically fetches current wallet balance / capital.

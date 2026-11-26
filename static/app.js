@@ -488,7 +488,7 @@ function renderSignals(signals) {
             <div class="price-val sl">$${formatPrice(s.sl_price)}</div>
           </div>
           <div class="price-item">
-            <div class="price-lbl">TP (${s.ratio || '1:1.3'})</div>
+            <div class="price-lbl">TP (1:1)</div>
             <div class="price-val tp">$${formatPrice(s.tp_price)}</div>
           </div>
         </div>
@@ -559,7 +559,7 @@ function renderPositions(positions) {
           <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
         </svg>
         <div class="empty-title">No Open Positions</div>
-        <div class="empty-desc">Auto-pilot is active: scanning 520+ pairs (multithreaded) for 4-candle patterns</div>
+        <div class="empty-desc">Auto-pilot is active: scanning 520+ pairs (multithreaded) for patterns with last candle range ≥ 1%</div>
       </div>
     `;
     return;

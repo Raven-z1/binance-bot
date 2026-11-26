@@ -1,12 +1,6 @@
 import math
 from typing import Dict, Any, List, Optional, Tuple
 
-# Stop loss distance from entry price, in percent.
-# Take profit uses RR_RATIO times the SL distance on the other side (1:1.3 R:R).
-SL_DISTANCE_PCT = 1.0
-RR_RATIO = 1.3
-RR_LABEL = f"1:{RR_RATIO:g}"
-
 def round_to_step(value: float, step: float) -> float:
     """Rounds down a value to the nearest step size."""
     if step <= 0:
@@ -86,37 +80,38 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
 
     entry_price = current_price
 
-    if entry_price <= 0 or SL_DISTANCE_PCT <= 0:
-        return None
-
-    if colors == ["RED", "GREEN", "GREEN", "GREEN"]:
+    if colors == ["GREEN", "RED", "RED", "RED"]:
         signal_side = "SHORT"
-        # SL sits a fixed distance ABOVE entry
-        sl_price = entry_price * (1.0 + SL_DISTANCE_PCT / 100.0)
-        tp_price = entry_price * (1.0 - (SL_DISTANCE_PCT * RR_RATIO) / 100.0)
+        sl_price = last_closed["high"]
+        risk_dist = sl_price - entry_price
+        if risk_dist <= 0:
+            return None  # Price at or above SL
+        tp_price = entry_price - risk_dist
         if tp_price <= 0:
             return None
-    elif colors == ["GREEN", "RED", "RED", "RED"]:
-        signal_side = "SHORT"
-        # SL sits a fixed distance BELOW entry
-        #Long
-        #sl_price = entry_price * (1.0 - SL_DISTANCE_PCT / 100.0)
-        #tp_price = entry_price * (1.0 + (SL_DISTANCE_PCT * RR_RATIO) / 100.0)
-        sl_price = entry_price * (1.0 + SL_DISTANCE_PCT / 100.0)
-        tp_price = entry_price * (1.0 - (SL_DISTANCE_PCT * RR_RATIO) / 100.0)
-        if tp_price <= 0:
-            return None
+    elif colors == ["RED", "GREEN", "GREEN", "GREEN"]:
+        signal_side = "LONG"
+        sl_price = last_closed["low"]
+        risk_dist = entry_price - sl_price
+        if risk_dist <= 0:
+            return None  # Price at or below SL
+        tp_price = entry_price + risk_dist
     else:
         return None
+
+    risk_pct = (risk_dist / entry_price) * 100.0
+    if risk_pct < 1.0:
+        return None  # Entry to SL distance must be at least 1%
 
     return {
         "signal": signal_side,
         "entry_price": entry_price,
         "sl_price": sl_price,
         "tp_price": tp_price,
-        "risk_pct": SL_DISTANCE_PCT,
+        "risk_dist": risk_dist,
+        "risk_pct": risk_pct,
         "candle_range_pct": round(candle_range_pct, 2),
-        "ratio": RR_LABEL,
+        "ratio": "1:1",
         "colors": colors,
         "candle_details": candle_details,
         "last_closed_low": last_closed["low"],
@@ -164,15 +159,12 @@ def calculate_position_size(
     # Round down to stepSize
     final_qty = round_to_step(target_qty, step_size)
     formatted_sl = round_to_tick(sl_price, tick_size)
-    # Recompute TP based on formatted SL for exact RR_RATIO (1:1.3) match
+    # Recompute TP based on formatted SL for exact 1:1 match
     exact_risk_dist = abs(entry_price - formatted_sl)
     if entry_price > formatted_sl: # LONG
-        formatted_tp = round_to_tick(entry_price + exact_risk_dist * RR_RATIO, tick_size)
+        formatted_tp = round_to_tick(entry_price + exact_risk_dist, tick_size)
     else: # SHORT
-        formatted_tp = round_to_tick(entry_price - exact_risk_dist * RR_RATIO, tick_size)
-
-    if formatted_tp <= 0:
-        return {"valid": False, "error": "Invalid take profit price"}
+        formatted_tp = round_to_tick(entry_price - exact_risk_dist, tick_size)
 
     notional = final_qty * entry_price
     required_margin = notional / leverage if leverage > 0 else notional

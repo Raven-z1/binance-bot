@@ -10,10 +10,6 @@ from strategy import analyze_candles, calculate_position_size
 logger = logging.getLogger("bot_engine")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
-# Number of most-recent closed trades checked for symbol cooldown.
-# A signal is skipped if its symbol appears anywhere in this window.
-COOLDOWN_HISTORY_COUNT = 5
-
 class TradingBotEngine:
     def __init__(self):
         self.config = load_config()
@@ -158,7 +154,7 @@ class TradingBotEngine:
         1. Fetch all USDT symbols.
         2. Fetch last 5 klines (last 4 closed + 1 open) concurrently.
         3. Identify 4-candle patterns (Red, Green, Green, Green -> LONG / Green, Red, Red, Red -> SHORT).
-        4. Calculate SL, TP (1:1.3 ratio) and 5% Capital Risk Position Sizing.
+        4. Calculate SL, TP (1:1 ratio) and 5% Capital Risk Position Sizing.
         5. Auto-execute if auto_trade is enabled.
         """
         if self.is_scanning:
@@ -183,8 +179,8 @@ class TradingBotEngine:
             conf_lev = self.config.get("leverage", "auto")
             timeframe = self.config.get("timeframe", "5m")
 
-            # 3. Fetch klines using dedicated multithreaded worker pool (throttled to avoid rate-limit bursts)
-            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=5, max_workers=10)
+            # 3. Fetch klines using dedicated multithreaded worker pool (20 workers to prevent rate-limit bursts)
+            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=5, max_workers=20)
             
             detected_signals: List[Dict[str, Any]] = []
 
@@ -233,11 +229,12 @@ class TradingBotEngine:
                     "actual_risk_dollars": sizing["actual_risk_dollars"],
                     "actual_risk_pct": sizing["actual_risk_pct"],
                     "leverage": sym_leverage,
+                    "risk_dist": analysis["risk_dist"],
                     "risk_pct": round(analysis["risk_pct"], 2),
                     "change_24h": round(tickers_24h.get(sym, 0.0), 2),
                     "mover_pct": round(abs(tickers_24h.get(sym, 0.0)), 2),
                     "colors": analysis["colors"],
-                    "ratio": analysis.get("ratio", "1:1.3"),
+                    "ratio": "1:1",
                     "timestamp": int(time.time() * 1000),
                     "status": "DETECTED"
                 }
@@ -266,20 +263,9 @@ class TradingBotEngine:
         finally:
             self.is_scanning = False
 
-    def _cooldown_symbols(self) -> set:
-        """Symbols appearing in the last COOLDOWN_HISTORY_COUNT closed trades."""
-        return {
-            t.get("symbol")
-            for t in self.trade_history[-COOLDOWN_HISTORY_COUNT:]
-            if t.get("symbol")
-        }
-
     async def _check_and_auto_execute(self, signals: List[Dict[str, Any]]):
         """Automatically executes trades for new signals if capacity allows."""
         open_positions = await self.client.get_open_positions()
-        if self.client.mode != "paper" and not self.client.last_positions_fetch_ok:
-            logger.warning("Skipping auto-execution: could not verify open positions from Binance.")
-            return
         open_symbols = {p["symbol"] for p in open_positions}
         max_positions = int(self.config.get("max_open_positions", 2))
 
@@ -288,20 +274,11 @@ class TradingBotEngine:
             return
 
         now = time.time()
-        cooldown_symbols = self._cooldown_symbols()
         for sig in signals:
             if available_slots <= 0:
                 break
             sym = sig["symbol"]
             if sym in open_symbols:
-                continue
-
-            # Cooldown: skip symbols already present in the last N closed trades
-            if sym in cooldown_symbols:
-                logger.info(
-                    f"[COOLDOWN] Skipping {sym} {sig['signal']}: symbol is in the last "
-                    f"{COOLDOWN_HISTORY_COUNT} closed trades"
-                )
                 continue
 
             # Don't re-enter the same symbol within 5 minutes
@@ -381,15 +358,6 @@ class TradingBotEngine:
 
         # Handle live/testnet position exit detection & order cleanup
         if self.client.mode != "paper":
-            if not self.client.last_positions_fetch_ok:
-                # Never treat a failed API call (e.g. HTTP 418/429 or timeout) as closed positions;
-                # doing so would falsely mark active positions closed and cancel their SL/TP orders.
-                await self.broadcast("market_tick", {
-                    "positions": positions,
-                    "capital": capital
-                })
-                return
-
             current_symbols = {p["symbol"] for p in positions}
             # Detect any previously tracked live positions that have closed
             for sym, prev_pos in list(self._tracked_live_positions.items()):
