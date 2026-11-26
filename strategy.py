@@ -33,15 +33,32 @@ def format_qty(value: float, step: float) -> str:
     stepped = math.floor(value / step) * step
     return f"{stepped:.{precision}f}"
 
-def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
+def calculate_ema(prices: List[float], period: int = 200) -> Optional[float]:
+    """Calculates the Exponential Moving Average (EMA) for the given close prices."""
+    if not prices or period <= 0 or len(prices) < period:
+        return None
+    ema = sum(prices[:period]) / period
+    multiplier = 2.0 / (period + 1)
+    for price in prices[period:]:
+        ema = (price * multiplier) + (ema * (1.0 - multiplier))
+    return ema
+
+def analyze_candles(klines: List[Any], ema_period: int = 200) -> Optional[Dict[str, Any]]:
     """
-    Analyzes kline data for the 4-candle pattern.
-    Requires at least 5 candles: index -5 to -2 are the last 4 CLOSED candles,
+    Analyzes kline data for the 4-candle pattern with EMA 200 trend filter.
+    Requires at least max(5, ema_period) candles: index -5 to -2 are the last 4 CLOSED candles,
     and index -1 is the current unclosed candle.
-    
+    - LONG requires current price > EMA 200
+    - SHORT requires current price < EMA 200
+
     Returns pattern analysis dict or None.
     """
-    if not klines or len(klines) < 5:
+    if not klines or len(klines) < max(5, ema_period):
+        return None
+
+    closes = [float(c[4]) for c in klines]
+    ema_200 = calculate_ema(closes, period=ema_period)
+    if ema_200 is None:
         return None
 
     # Get last 4 CLOSED candles (excluding current opening candle at klines[-1])
@@ -99,6 +116,12 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
     else:
         return None
 
+    # EMA 200 trend filter: LONG must be above EMA 200, SHORT must be below EMA 200
+    if signal_side == "LONG" and entry_price <= ema_200:
+        return None
+    if signal_side == "SHORT" and entry_price >= ema_200:
+        return None
+
     risk_pct = (risk_dist / entry_price) * 100.0
     if risk_pct < 1.0:
         return None  # Entry to SL distance must be at least 1%
@@ -108,6 +131,7 @@ def analyze_candles(klines: List[Any]) -> Optional[Dict[str, Any]]:
         "entry_price": entry_price,
         "sl_price": sl_price,
         "tp_price": tp_price,
+        "ema_200": ema_200,
         "risk_dist": risk_dist,
         "risk_pct": risk_pct,
         "candle_range_pct": round(candle_range_pct, 2),

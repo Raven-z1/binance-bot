@@ -265,7 +265,7 @@ function updateLaunchSubtext() {
     const openCount = botState.positions.length;
     elLaunchSubtext.textContent = `Running • ${openCount}/${selectedPos} positions filled • Scanning ${selectedTf}`;
   } else {
-    elLaunchSubtext.textContent = `Auto scans 520+ pairs on ${selectedTf} • Max ${selectedPos} positions • 5% risk`;
+    elLaunchSubtext.textContent = `Auto scans 520+ pairs on ${selectedTf} • EMA 200 filter • Max ${selectedPos} positions • 5% risk`;
   }
   if (elSummaryTf) elSummaryTf.textContent = selectedTf;
 }
@@ -448,7 +448,7 @@ function renderSignals(signals) {
           <path d="m16 12-4-4-4 4M12 8v8"></path>
         </svg>
         <div class="empty-title">No Matching Patterns</div>
-        <div class="empty-desc">Waiting for G-R-R-R (SHORT) or R-G-G-G (LONG) on ${botState.config.timeframe}</div>
+        <div class="empty-desc">Waiting for G-R-R-R (SHORT &lt; EMA 200) or R-G-G-G (LONG &gt; EMA 200) on ${botState.config.timeframe}</div>
       </div>
     `;
     return;
