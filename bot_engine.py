@@ -182,6 +182,7 @@ class TradingBotEngine:
                 capital = self.config.get("paper_balance", 1000.0)
 
             risk_pct = float(self.config.get("risk_percent", 5.0))
+            rr_ratio = float(self.config.get("rr_ratio", 1.0))
             conf_lev = self.config.get("leverage", "auto")
             timeframe = self.config.get("timeframe", "5m")
 
@@ -194,7 +195,7 @@ class TradingBotEngine:
                 if not klines or len(klines) < 200:
                     continue
 
-                analysis = analyze_candles(klines)
+                analysis = analyze_candles(klines, rr_ratio=rr_ratio)
                 if not analysis:
                     continue
 
@@ -213,7 +214,8 @@ class TradingBotEngine:
                     entry_price=analysis["entry_price"],
                     sl_price=analysis["sl_price"],
                     symbol_filters=meta,
-                    leverage=sym_leverage
+                    leverage=sym_leverage,
+                    rr_ratio=rr_ratio
                 )
 
                 if not sizing.get("valid", False):
@@ -241,7 +243,8 @@ class TradingBotEngine:
                     "change_24h": round(tickers_24h.get(sym, 0.0), 2),
                     "mover_pct": round(abs(tickers_24h.get(sym, 0.0)), 2),
                     "colors": analysis["colors"],
-                    "ratio": "1:1",
+                    "ratio": analysis.get("ratio", f"1:{rr_ratio:g}"),
+                    "rr_ratio": rr_ratio,
                     "timestamp": int(time.time() * 1000),
                     "status": "DETECTED"
                 }
@@ -467,6 +470,7 @@ class TradingBotEngine:
             "config": {
                 "timeframe": self.config.get("timeframe", "5m"),
                 "risk_percent": self.config.get("risk_percent", 5.0),
+                "rr_ratio": self.config.get("rr_ratio", 1.0),
                 "leverage": self.config.get("leverage", "auto"),
                 "max_open_positions": self.config.get("max_open_positions", 2),
                 "scan_interval_sec": self.config.get("scan_interval_sec", 30),

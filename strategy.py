@@ -43,7 +43,7 @@ def calculate_ema(prices: List[float], period: int = 200) -> Optional[float]:
         ema = (price * multiplier) + (ema * (1.0 - multiplier))
     return ema
 
-def analyze_candles(klines: List[Any], ema_period: int = 200) -> Optional[Dict[str, Any]]:
+def analyze_candles(klines: List[Any], ema_period: int = 200, rr_ratio: float = 1.0) -> Optional[Dict[str, Any]]:
     """
     Analyzes kline data for the 4-candle pattern with EMA 200 trend filter.
     Requires at least max(5, ema_period) candles: index -5 to -2 are the last 4 CLOSED candles,
@@ -55,6 +55,8 @@ def analyze_candles(klines: List[Any], ema_period: int = 200) -> Optional[Dict[s
     """
     if not klines or len(klines) < max(5, ema_period):
         return None
+    if not math.isfinite(rr_ratio) or rr_ratio <= 0:
+        rr_ratio = 1.0
 
     closes = [float(c[4]) for c in klines]
     ema_200 = calculate_ema(closes, period=ema_period)
@@ -103,7 +105,7 @@ def analyze_candles(klines: List[Any], ema_period: int = 200) -> Optional[Dict[s
         risk_dist = sl_price - entry_price
         if risk_dist <= 0:
             return None  # Price at or above SL
-        tp_price = entry_price - risk_dist
+        tp_price = entry_price - (risk_dist * rr_ratio)
         if tp_price <= 0:
             return None
     elif colors == ["RED", "GREEN", "GREEN", "GREEN"]:
@@ -112,7 +114,7 @@ def analyze_candles(klines: List[Any], ema_period: int = 200) -> Optional[Dict[s
         risk_dist = entry_price - sl_price
         if risk_dist <= 0:
             return None  # Price at or below SL
-        tp_price = entry_price + risk_dist
+        tp_price = entry_price + (risk_dist * rr_ratio)
     else:
         return None
 
@@ -135,7 +137,8 @@ def analyze_candles(klines: List[Any], ema_period: int = 200) -> Optional[Dict[s
         "risk_dist": risk_dist,
         "risk_pct": risk_pct,
         "candle_range_pct": round(candle_range_pct, 2),
-        "ratio": "1:1",
+        "ratio": f"1:{rr_ratio:g}",
+        "rr_ratio": rr_ratio,
         "colors": colors,
         "candle_details": candle_details,
         "last_closed_low": last_closed["low"],
@@ -148,7 +151,8 @@ def calculate_position_size(
     entry_price: float,
     sl_price: float,
     symbol_filters: Dict[str, Any],
-    leverage: int = 10
+    leverage: int = 10,
+    rr_ratio: float = 1.0
 ) -> Dict[str, Any]:
     """
     Calculates position size based on 5% capital risk formula:
@@ -180,15 +184,22 @@ def calculate_position_size(
     target_qty = min(raw_qty, max_qty_by_margin)
     target_qty = min(target_qty, max_qty)
 
+    if not math.isfinite(rr_ratio) or rr_ratio <= 0:
+        rr_ratio = 1.0
+
     # Round down to stepSize
     final_qty = round_to_step(target_qty, step_size)
     formatted_sl = round_to_tick(sl_price, tick_size)
-    # Recompute TP based on formatted SL for exact 1:1 match
+    # Recompute TP based on formatted SL for exact RR ratio match
     exact_risk_dist = abs(entry_price - formatted_sl)
+    reward_dist = exact_risk_dist * rr_ratio
     if entry_price > formatted_sl: # LONG
-        formatted_tp = round_to_tick(entry_price + exact_risk_dist, tick_size)
+        formatted_tp = round_to_tick(entry_price + reward_dist, tick_size)
     else: # SHORT
-        formatted_tp = round_to_tick(entry_price - exact_risk_dist, tick_size)
+        formatted_tp = round_to_tick(entry_price - reward_dist, tick_size)
+
+    if formatted_tp <= 0:
+        return {"valid": False, "error": "Calculated TP price is <= 0."}
 
     notional = final_qty * entry_price
     required_margin = notional / leverage if leverage > 0 else notional

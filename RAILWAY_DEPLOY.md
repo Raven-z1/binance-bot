@@ -127,6 +127,7 @@ By default, Railway does not expose an external URL until requested:
 | `TIMEFRAME` | `5m` | Candle pattern timeframe (`1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `4h`). |
 | `LEVERAGE` | `auto` | `auto` (uses max leverage supported per symbol) or specific integer (e.g. `10`, `20`). |
 | `RISK_PERCENT` | `5.0` | Risk percentage per trade (5.0 = 5% of futures wallet balance). |
+| `RR_RATIO` | `1.0` | Risk/Reward ratio (e.g. `1.0` or `1:1`, `2.0` or `1:2`). |
 | `AUTO_TRADE` | `true` | Automatically execute trades on scanner signals (`true` / `false`). |
 | `MAX_OPEN_POSITIONS` | `2` | Maximum concurrent open positions. |
 | `SCAN_INTERVAL_SEC` | `30` | Seconds between market scan cycles (scans all 520+ perpetual pairs). |

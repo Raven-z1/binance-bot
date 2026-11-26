@@ -53,6 +53,7 @@ let botState = {
   config: {
     timeframe: "5m",
     risk_percent: 5.0,
+    rr_ratio: 1.0,
     leverage: "auto",
     max_open_positions: 2,
     scan_interval_sec: 30
@@ -488,7 +489,7 @@ function renderSignals(signals) {
             <div class="price-val sl">$${formatPrice(s.sl_price)}</div>
           </div>
           <div class="price-item">
-            <div class="price-lbl">TP (1:1)</div>
+            <div class="price-lbl">TP (${s.ratio || '1:1'})</div>
             <div class="price-val tp">$${formatPrice(s.tp_price)}</div>
           </div>
         </div>

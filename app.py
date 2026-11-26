@@ -42,6 +42,7 @@ class ConfigUpdateRequest(BaseModel):
     mode: str = "paper"
     timeframe: str = "5m"
     risk_percent: float = 5.0
+    rr_ratio: Optional[float] = None
     leverage: Any = "auto"
     auto_trade: bool = False
     max_open_positions: int = 2

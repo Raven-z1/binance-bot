@@ -1,7 +1,8 @@
 import json
 import logging
+import math
 import os
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 try:
     from dotenv import load_dotenv
@@ -19,6 +20,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "mode": "paper",            # "paper" | "testnet" | "live"
     "timeframe": "5m",          # Default 5m
     "risk_percent": 5.0,        # 5% risk of total capital per trade
+    "rr_ratio": 1.0,            # Risk/Reward ratio (e.g. 1.0 = 1:1, 2.0 = 1:2)
     "leverage": "auto",         # Auto based on max supported per symbol (e.g. BTC 125x, ETH 100x)
     "auto_trade": False,        # If true, bot automatically executes on new signals
     "max_open_positions": 2,    # Default 2 concurrent open positions
@@ -27,6 +29,31 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "sound_alerts": True,
     "proxy": "",                # HTTP / HTTPS / SOCKS5 proxy URL
 }
+
+def _parse_rr_ratio(value: Any) -> Optional[float]:
+    """Parse an RR ratio from a number or 'risk:reward' string (e.g. '2.0' or '1:2')."""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        if ":" in raw:
+            parts = raw.split(":")
+            if len(parts) != 2:
+                return None
+            risk_part = float(parts[0].strip())
+            reward_part = float(parts[1].strip())
+            if risk_part <= 0 or reward_part <= 0:
+                return None
+            parsed = reward_part / risk_part
+        else:
+            parsed = float(raw)
+        if not math.isfinite(parsed) or parsed <= 0:
+            return None
+        return parsed
+    except (ValueError, TypeError):
+        return None
 
 def _apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Override configuration values with environment variables if present."""
@@ -57,6 +84,13 @@ def _apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
             cfg["risk_percent"] = float(os.environ["RISK_PERCENT"])
         except ValueError:
             pass
+
+    # Risk/Reward ratio (e.g. 1.0, 2.0, or "1:2")
+    rr_env = os.environ.get("RR_RATIO") or os.environ.get("RISK_REWARD_RATIO")
+    if rr_env is not None:
+        parsed_rr = _parse_rr_ratio(rr_env)
+        if parsed_rr is not None:
+            cfg["rr_ratio"] = parsed_rr
 
     # Leverage (auto or integer)
     if "LEVERAGE" in os.environ:
@@ -102,6 +136,9 @@ def _apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
     proxy = os.environ.get("BINANCE_PROXY") or os.environ.get("PROXY_URL") or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
     if proxy:
         cfg["proxy"] = proxy.strip()
+
+    normalized_rr = _parse_rr_ratio(cfg.get("rr_ratio"))
+    cfg["rr_ratio"] = normalized_rr if normalized_rr is not None else DEFAULT_CONFIG["rr_ratio"]
 
     return cfg
 

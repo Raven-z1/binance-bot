@@ -4,6 +4,7 @@
   "mode": "paper",
   "timeframe": "5m",
   "risk_percent": 5.0,
+  "rr_ratio": 1.0,
   "leverage": "auto",
   "auto_trade": false,
   "max_open_positions": 2,
