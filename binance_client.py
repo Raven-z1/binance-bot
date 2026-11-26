@@ -43,6 +43,73 @@ def set_global_proxy(proxy: Optional[str]):
 # Thread-local storage for multithreaded scanner sessions
 _thread_local = threading.local()
 
+# Global thread-safe rate-limit state shared across worker threads and async loops
+_rate_limit_lock = threading.Lock()
+_rate_limit_until: float = 0.0
+_kline_pause_until: float = 0.0
+_last_rate_limit_log: float = 0.0
+
+def _parse_retry_after(header_val: Optional[str], default_sec: float) -> float:
+    if header_val:
+        try:
+            return max(float(header_val), 1.0)
+        except (ValueError, TypeError):
+            pass
+    return default_sec
+
+def _set_rate_limit_cooldown(retry_after: Optional[str] = None, default_sec: float = 45.0, status_code: int = 429) -> float:
+    """Sets a global cooldown after receiving HTTP 429/418 from Binance."""
+    global _rate_limit_until, _kline_pause_until, _last_rate_limit_log
+    wait_sec = _parse_retry_after(retry_after, default_sec)
+    if status_code == 418:
+        wait_sec = max(wait_sec, 120.0)
+    now = time.time()
+    target = now + wait_sec
+    with _rate_limit_lock:
+        if target > _rate_limit_until:
+            _rate_limit_until = target
+        if target > _kline_pause_until:
+            _kline_pause_until = target
+        should_log = (now - _last_rate_limit_log) >= 5.0
+        if should_log:
+            _last_rate_limit_log = now
+    if should_log:
+        logger.warning(f"Binance rate limit hit (HTTP {status_code}). Pausing polling requests for {wait_sec:.0f}s.")
+    return wait_sec
+
+def _update_used_weight(headers: Any):
+    """Proactively pauses heavy kline scans when 1-minute IP weight approaches Binance's 2400 limit."""
+    global _kline_pause_until, _last_rate_limit_log
+    if not headers:
+        return
+    raw = headers.get("X-MBX-USED-WEIGHT-1M") or headers.get("x-mbx-used-weight-1m")
+    if not raw:
+        return
+    try:
+        used = int(raw)
+    except (ValueError, TypeError):
+        return
+    if used >= 1900:
+        now = time.time()
+        # Pause heavy kline scans until the current 1m window rolls over
+        wait_sec = min(35.0, max(5.0, 62.0 - (now % 60)))
+        target = now + wait_sec
+        with _rate_limit_lock:
+            if target > _kline_pause_until:
+                _kline_pause_until = target
+            should_log = (now - _last_rate_limit_log) >= 10.0
+            if should_log:
+                _last_rate_limit_log = now
+        if should_log:
+            logger.warning(f"Binance 1m API weight at {used}/2400; pausing kline scans for {wait_sec:.0f}s to avoid 429.")
+
+def get_rate_limit_remaining(include_kline_pause: bool = False) -> float:
+    """Returns seconds remaining in global rate-limit cooldown (0.0 if clear)."""
+    now = time.time()
+    with _rate_limit_lock:
+        until = max(_rate_limit_until, _kline_pause_until) if include_kline_pause else _rate_limit_until
+        return max(0.0, until - now)
+
 def _get_worker_session() -> requests.Session:
     """Returns a thread-local requests.Session with dedicated connection pool and proxy."""
     if not hasattr(_thread_local, "session"):
@@ -50,7 +117,7 @@ def _get_worker_session() -> requests.Session:
         adapter = requests.adapters.HTTPAdapter(
             pool_connections=30,
             pool_maxsize=30,
-            max_retries=1
+            max_retries=0
         )
         s.mount("https://", adapter)
         s.mount("http://", adapter)
@@ -63,14 +130,22 @@ def _get_worker_session() -> requests.Session:
 
 def _fetch_single_kline(sym: str, interval: str, limit: int) -> Tuple[str, Optional[List[Any]]]:
     """Worker task executed across multithreaded pool."""
+    if get_rate_limit_remaining(include_kline_pause=True) > 0:
+        return sym, None
     s = _get_worker_session()
     try:
         url = f"{LIVE_API_URL}/fapi/v1/klines?symbol={sym}&interval={interval}&limit={limit}"
         resp = s.get(url, timeout=4)
+        _update_used_weight(resp.headers)
         if resp.status_code == 200:
+            time.sleep(0.015)
             return sym, resp.json()
         elif resp.status_code in (429, 418):
-            time.sleep(1.0)
+            _set_rate_limit_cooldown(
+                resp.headers.get("Retry-After"),
+                default_sec=45.0 if resp.status_code == 429 else 120.0,
+                status_code=resp.status_code
+            )
     except Exception:
         pass
     return sym, None
@@ -112,9 +187,30 @@ class BinanceFuturesClient:
         # Account capital cache (to prevent hitting rate limits on account polling)
         self._account_capital_cache: Dict[str, Any] = {}
         self._account_capital_time: float = 0
+        self._account_capital_lock = asyncio.Lock()
+
+        # Open positions cache & fetch health flag (prevents false exit detection on 429/errors)
+        self._open_positions_cache: List[Dict[str, Any]] = []
+        self._open_positions_time: float = 0
+        self._open_positions_lock = asyncio.Lock()
+        self.last_positions_fetch_ok: bool = True
+
+        # 24h tickers cache (40 weight per call)
+        self._tickers_24h_cache: Dict[str, float] = {}
+        self._tickers_24h_time: float = 0
 
         # Timestamp tracker for order queries per symbol
         self._algo_orders_queried_time: Dict[str, float] = {}
+
+    def _record_response_headers(self, resp: aiohttp.ClientResponse):
+        """Updates shared rate-limit tracking from any Binance HTTP response."""
+        _update_used_weight(resp.headers)
+        if resp.status in (429, 418):
+            _set_rate_limit_cooldown(
+                resp.headers.get("Retry-After"),
+                default_sec=45.0 if resp.status == 429 else 120.0,
+                status_code=resp.status
+            )
 
     _TPSL_CACHE_FILE = os.path.join(os.path.dirname(__file__), ".tpsl_cache.json")
 
@@ -224,6 +320,11 @@ class BinanceFuturesClient:
             self._dual_side_position = None
             self._dual_side_cache_time = 0
             self.live_position_tpsl = {}
+            self._account_capital_cache = {}
+            self._account_capital_time = 0
+            self._open_positions_cache = []
+            self._open_positions_time = 0
+            self.last_positions_fetch_ok = False
             self._save_tpsl_cache()
         if paper_balance is not None:
             self.paper_balance = paper_balance
@@ -318,12 +419,15 @@ class BinanceFuturesClient:
         symbols: List[str],
         interval: str = "15m",
         limit: int = 499,
-        max_workers: int = 20
+        max_workers: int = 8
     ) -> Dict[str, List[Any]]:
         """
         Multithreaded market scanner using ThreadPoolExecutor with dedicated OS worker threads.
         Distributes all pairs across worker threads with persistent session connection pools.
         """
+        if get_rate_limit_remaining(include_kline_pause=True) > 0:
+            return {}
+
         def _multithreaded_worker_scan() -> Dict[str, List[Any]]:
             results: Dict[str, List[Any]] = {}
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -343,6 +447,7 @@ class BinanceFuturesClient:
         try:
             async with self._create_session() as session:
                 async with session.get(url, timeout=aiohttp.ClientTimeout(total=6)) as resp:
+                    self._record_response_headers(resp)
                     if resp.status == 200:
                         data = await resp.json()
                         for item in data:
@@ -352,12 +457,20 @@ class BinanceFuturesClient:
         return prices
 
     async def get_24h_tickers(self) -> Dict[str, float]:
-        """Fetch 24h price change percentage for all tickers."""
+        """Fetch 24h price change percentage for all tickers (cached 20s to save 40 weight/call)."""
+        now = time.time()
+        if self._tickers_24h_cache and (now - self._tickers_24h_time < 20):
+            return self._tickers_24h_cache
+
+        if get_rate_limit_remaining(include_kline_pause=True) > 0 and self._tickers_24h_cache:
+            return self._tickers_24h_cache
+
         url = f"{LIVE_API_URL}/fapi/v1/ticker/24hr"
-        changes = {}
+        changes: Dict[str, float] = {}
         try:
             async with self._create_session() as session:
                 async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                    self._record_response_headers(resp)
                     if resp.status == 200:
                         data = await resp.json()
                         for item in data:
@@ -365,14 +478,21 @@ class BinanceFuturesClient:
                                 changes[item["symbol"]] = float(item.get("priceChangePercent", 0.0))
                             except (ValueError, TypeError):
                                 pass
+                        self._tickers_24h_cache = changes
+                        self._tickers_24h_time = now
+                        return changes
+                    elif self._tickers_24h_cache:
+                        return self._tickers_24h_cache
         except Exception as e:
             logger.error(f"Error fetching 24h tickers: {e}")
+            if self._tickers_24h_cache:
+                return self._tickers_24h_cache
         return changes
 
     async def get_account_capital(self, force: bool = False) -> Dict[str, Any]:
         """
         Fetches total capital, available balance, and unrealized PnL.
-        Works for Live, Testnet, or Paper mode. Caches for 15 seconds to prevent rate limits.
+        Works for Live, Testnet, or Paper mode. Caches for 25 seconds to prevent rate limits.
         """
         if self.mode == "paper":
             unrealized = sum(p.get("unrealized_pnl", 0.0) for p in self.paper_positions.values())
@@ -383,11 +503,6 @@ class BinanceFuturesClient:
                 "unrealized_pnl": round(unrealized, 2),
                 "mode": "paper"
             }
-
-        # Check in-memory cache to save API weight
-        now = time.time()
-        if not force and self._account_capital_cache and (now - self._account_capital_time < 15):
-            return self._account_capital_cache
 
         # Real Live or Testnet
         if not self.api_key or not self.api_secret:
@@ -400,51 +515,64 @@ class BinanceFuturesClient:
                 "mode": self.mode
             }
 
-        params, headers = self._sign_payload({})
-        url = f"{self.base_url}/fapi/v2/account"
-        try:
-            async with self._create_session() as session:
-                async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
-                    data = await resp.json()
-                    if resp.status == 200:
-                        wallet = float(data.get("totalWalletBalance", 0.0))
-                        avail = float(data.get("availableBalance", 0.0))
-                        unrealized = float(data.get("totalUnrealizedProfit", 0.0))
-                        res = {
-                            "total_capital": round(wallet + unrealized, 2),
-                            "wallet_balance": round(wallet, 2),
-                            "available_balance": round(avail, 2),
-                            "unrealized_pnl": round(unrealized, 2),
-                            "mode": self.mode
-                        }
-                        self._account_capital_cache = res
-                        self._account_capital_time = now
-                        return res
-                    else:
-                        if self._account_capital_cache:
-                            logger.warning(f"Binance account fetch returned status {resp.status}, using cached data.")
-                            return self._account_capital_cache
-                        logger.error(f"Binance account error: {data}")
-                        return {
-                            "total_capital": 0.0,
-                            "wallet_balance": 0.0,
-                            "available_balance": 0.0,
-                            "unrealized_pnl": 0.0,
-                            "error": data.get("msg", str(data)),
-                            "mode": self.mode
-                        }
-        except Exception as e:
-            if self._account_capital_cache:
+        async with self._account_capital_lock:
+            now = time.time()
+            if not force and self._account_capital_cache and (now - self._account_capital_time < 25):
                 return self._account_capital_cache
-            logger.error(f"Exception fetching account: {e}")
-            return {
-                "total_capital": 0.0,
-                "wallet_balance": 0.0,
-                "available_balance": 0.0,
-                "unrealized_pnl": 0.0,
-                "error": str(e),
-                "mode": self.mode
-            }
+
+            # Respect global 429/418 cooldown when cached data is available
+            if not force and get_rate_limit_remaining() > 0 and self._account_capital_cache:
+                return self._account_capital_cache
+
+            params, headers = self._sign_payload({})
+            url = f"{self.base_url}/fapi/v2/account"
+            try:
+                async with self._create_session() as session:
+                    async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                        self._record_response_headers(resp)
+                        data = await resp.json(content_type=None)
+                        if resp.status == 200:
+                            wallet = float(data.get("totalWalletBalance", 0.0))
+                            avail = float(data.get("availableBalance", 0.0))
+                            unrealized = float(data.get("totalUnrealizedProfit", 0.0))
+                            res = {
+                                "total_capital": round(wallet + unrealized, 2),
+                                "wallet_balance": round(wallet, 2),
+                                "available_balance": round(avail, 2),
+                                "unrealized_pnl": round(unrealized, 2),
+                                "mode": self.mode
+                            }
+                            self._account_capital_cache = res
+                            self._account_capital_time = now
+                            return res
+                        else:
+                            if self._account_capital_cache:
+                                # Advance cache timestamp so monitor loop doesn't retry every 5s during rate limits
+                                self._account_capital_time = now
+                                logger.warning(f"Binance account fetch returned status {resp.status}, using cached data.")
+                                return self._account_capital_cache
+                            logger.error(f"Binance account error: {data}")
+                            return {
+                                "total_capital": 0.0,
+                                "wallet_balance": 0.0,
+                                "available_balance": 0.0,
+                                "unrealized_pnl": 0.0,
+                                "error": data.get("msg", str(data)) if isinstance(data, dict) else str(data),
+                                "mode": self.mode
+                            }
+            except Exception as e:
+                if self._account_capital_cache:
+                    self._account_capital_time = now
+                    return self._account_capital_cache
+                logger.error(f"Exception fetching account: {e}")
+                return {
+                    "total_capital": 0.0,
+                    "wallet_balance": 0.0,
+                    "available_balance": 0.0,
+                    "unrealized_pnl": 0.0,
+                    "error": str(e),
+                    "mode": self.mode
+                }
 
     async def set_leverage(self, symbol: str, leverage: int) -> Tuple[bool, int]:
         """Sets leverage for a symbol on Binance Futures. Returns (success, actual_leverage)."""
@@ -526,6 +654,7 @@ class BinanceFuturesClient:
         try:
             async with self._create_session() as session:
                 async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                    self._record_response_headers(resp)
                     if resp.status == 200:
                         return await resp.json()
                     else:
@@ -548,6 +677,7 @@ class BinanceFuturesClient:
         try:
             async with self._create_session() as session:
                 async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                    self._record_response_headers(resp)
                     if resp.status == 200:
                         data = await resp.json()
                         if isinstance(data, list):
@@ -776,6 +906,8 @@ class BinanceFuturesClient:
                     "tp_price": float(str_tp)
                 }
                 self._save_tpsl_cache()
+                self._open_positions_time = 0
+                self._account_capital_time = 0
 
                 return {
                     "success": True,
@@ -789,115 +921,142 @@ class BinanceFuturesClient:
                 logger.error(f"Error placing orders for {symbol}: {e}")
                 return {"success": False, "error": str(e)}
 
-    async def get_open_positions(self) -> List[Dict[str, Any]]:
-        """Fetch list of currently open positions with live PnL and active exchange SL/TP."""
+    async def get_open_positions(self, force: bool = False) -> List[Dict[str, Any]]:
+        """
+        Fetch list of currently open positions with live PnL and active exchange SL/TP.
+        Sets `self.last_positions_fetch_ok` so callers never mistake a 429/network error for 0 open positions.
+        """
         if self.mode == "paper":
+            self.last_positions_fetch_ok = True
             return list(self.paper_positions.values())
 
         if not self.api_key or not self.api_secret:
+            self.last_positions_fetch_ok = False
             return []
 
-        params, headers = self._sign_payload({})
-        url = f"{self.base_url}/fapi/v2/positionRisk"
-        try:
-            async with self._create_session() as session:
-                async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        active_data = [p for p in data if abs(float(p.get("positionAmt", 0))) > 0]
-                        if not active_data:
-                            return []
+        async with self._open_positions_lock:
+            now = time.time()
+            if not force and self._open_positions_time > 0 and (now - self._open_positions_time < 8):
+                self.last_positions_fetch_ok = True
+                return list(self._open_positions_cache)
 
-                        now = time.time()
-                        active = []
-                        for p in active_data:
-                            amt = float(p.get("positionAmt", 0))
-                            sym = p["symbol"]
-                            entry = float(p.get("entryPrice", 0))
-                            mark = float(p.get("markPrice", 0))
-                            unPnl = float(p.get("unRealizedProfit", 0))
-                            lev = int(p.get("leverage", 10))
-                            side = "LONG" if amt > 0 else "SHORT"
+            if not force and get_rate_limit_remaining() > 0:
+                self.last_positions_fetch_ok = False
+                return list(self._open_positions_cache)
 
-                            cached_tpsl = self.live_position_tpsl.get(sym, {})
-                            sl_price = cached_tpsl.get("sl_price", 0.0)
-                            tp_price = cached_tpsl.get("tp_price", 0.0)
+            params, headers = self._sign_payload({})
+            url = f"{self.base_url}/fapi/v2/positionRisk"
+            try:
+                async with self._create_session() as session:
+                    async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
+                        self._record_response_headers(resp)
+                        if resp.status == 200:
+                            data = await resp.json()
+                            active_data = [p for p in data if abs(float(p.get("positionAmt", 0))) > 0]
+                            if not active_data:
+                                self._open_positions_cache = []
+                                self._open_positions_time = now
+                                self.last_positions_fetch_ok = True
+                                return []
 
-                            # Only fetch open algo orders if missing SL/TP or every 30s for this specific symbol (weight 1)
-                            last_query = self._algo_orders_queried_time.get(sym, 0)
-                            if (sl_price <= 0 or tp_price <= 0 or (now - last_query > 30)):
-                                self._algo_orders_queried_time[sym] = now
-                                try:
-                                    sym_orders = await self.get_open_algo_orders(symbol=sym)
-                                    for o in sym_orders:
-                                        o_type = str(o.get("orderType") or o.get("type") or "").upper()
-                                        trigger_p = float(o.get("triggerPrice") or o.get("stopPrice") or 0)
-                                        if trigger_p <= 0:
-                                            continue
+                            active = []
+                            for p in active_data:
+                                amt = float(p.get("positionAmt", 0))
+                                sym = p["symbol"]
+                                entry = float(p.get("entryPrice", 0))
+                                mark = float(p.get("markPrice", 0))
+                                unPnl = float(p.get("unRealizedProfit", 0))
+                                lev = int(p.get("leverage", 10))
+                                side = "LONG" if amt > 0 else "SHORT"
 
-                                        if "STOP" in o_type:
-                                            sl_price = trigger_p
-                                        elif "TAKE_PROFIT" in o_type:
-                                            tp_price = trigger_p
-                                        else:
-                                            if side == "LONG":
-                                                if trigger_p < entry and sl_price == 0:
-                                                    sl_price = trigger_p
-                                                elif trigger_p > entry and tp_price == 0:
-                                                    tp_price = trigger_p
-                                            else:
-                                                if trigger_p > entry and sl_price == 0:
-                                                    sl_price = trigger_p
-                                                elif trigger_p < entry and tp_price == 0:
-                                                    tp_price = trigger_p
-                                except Exception as e:
-                                    logger.warning(f"Could not fetch algo orders for {sym}: {e}")
+                                cached_tpsl = self.live_position_tpsl.get(sym, {})
+                                sl_price = cached_tpsl.get("sl_price", 0.0)
+                                tp_price = cached_tpsl.get("tp_price", 0.0)
 
-                                # Fallback: also check regular open orders for SL/TP
-                                if sl_price <= 0 or tp_price <= 0:
+                                # Only fetch open algo orders if missing SL/TP or every 30s for this specific symbol (weight 1)
+                                last_query = self._algo_orders_queried_time.get(sym, 0)
+                                if (sl_price <= 0 or tp_price <= 0 or (now - last_query > 30)) and get_rate_limit_remaining() == 0:
+                                    self._algo_orders_queried_time[sym] = now
                                     try:
-                                        reg_orders = await self.get_open_orders(symbol=sym)
-                                        for o in reg_orders:
-                                            o_type = str(o.get("type") or "").upper()
-                                            trigger_p = float(o.get("stopPrice") or 0)
+                                        sym_orders = await self.get_open_algo_orders(symbol=sym)
+                                        for o in sym_orders:
+                                            o_type = str(o.get("orderType") or o.get("type") or "").upper()
+                                            trigger_p = float(o.get("triggerPrice") or o.get("stopPrice") or 0)
                                             if trigger_p <= 0:
                                                 continue
-                                            if "STOP" in o_type and sl_price <= 0:
+
+                                            if "STOP" in o_type:
                                                 sl_price = trigger_p
-                                            elif "TAKE_PROFIT" in o_type and tp_price <= 0:
+                                            elif "TAKE_PROFIT" in o_type:
                                                 tp_price = trigger_p
+                                            else:
+                                                if side == "LONG":
+                                                    if trigger_p < entry and sl_price == 0:
+                                                        sl_price = trigger_p
+                                                    elif trigger_p > entry and tp_price == 0:
+                                                        tp_price = trigger_p
+                                                else:
+                                                    if trigger_p > entry and sl_price == 0:
+                                                        sl_price = trigger_p
+                                                    elif trigger_p < entry and tp_price == 0:
+                                                        tp_price = trigger_p
                                     except Exception as e:
-                                        logger.warning(f"Could not fetch regular orders for {sym}: {e}")
+                                        logger.warning(f"Could not fetch algo orders for {sym}: {e}")
 
-                            if sl_price > 0 or tp_price > 0:
-                                self.live_position_tpsl[sym] = {
+                                    # Fallback: also check regular open orders for SL/TP
+                                    if (sl_price <= 0 or tp_price <= 0) and get_rate_limit_remaining() == 0:
+                                        try:
+                                            reg_orders = await self.get_open_orders(symbol=sym)
+                                            for o in reg_orders:
+                                                o_type = str(o.get("type") or "").upper()
+                                                trigger_p = float(o.get("stopPrice") or 0)
+                                                if trigger_p <= 0:
+                                                    continue
+                                                if "STOP" in o_type and sl_price <= 0:
+                                                    sl_price = trigger_p
+                                                elif "TAKE_PROFIT" in o_type and tp_price <= 0:
+                                                    tp_price = trigger_p
+                                        except Exception as e:
+                                            logger.warning(f"Could not fetch regular orders for {sym}: {e}")
+
+                                if sl_price > 0 or tp_price > 0:
+                                    self.live_position_tpsl[sym] = {
+                                        "sl_price": sl_price,
+                                        "tp_price": tp_price
+                                    }
+                                    self._save_tpsl_cache()
+
+                                margin_val = (abs(amt) * entry / lev) if lev > 0 else (abs(amt) * entry)
+                                pnl_pct = round((unPnl / margin_val) * 100.0, 2) if margin_val > 0 else 0.0
+
+                                active.append({
+                                    "id": f"{sym}_{p.get('updateTime', 0)}",
+                                    "symbol": sym,
+                                    "side": side,
+                                    "quantity": abs(amt),
+                                    "entry_price": entry,
+                                    "current_price": mark,
                                     "sl_price": sl_price,
-                                    "tp_price": tp_price
-                                }
-                                self._save_tpsl_cache()
-
-                            margin_val = (abs(amt) * entry / lev) if lev > 0 else (abs(amt) * entry)
-                            pnl_pct = round((unPnl / margin_val) * 100.0, 2) if margin_val > 0 else 0.0
-
-                            active.append({
-                                "id": f"{sym}_{p.get('updateTime', 0)}",
-                                "symbol": sym,
-                                "side": side,
-                                "quantity": abs(amt),
-                                "entry_price": entry,
-                                "current_price": mark,
-                                "sl_price": sl_price,
-                                "tp_price": tp_price,
-                                "leverage": lev,
-                                "unrealized_pnl": round(unPnl, 2),
-                                "pnl_pct": pnl_pct,
-                                "liquidation_price": float(p.get("liquidationPrice", 0)),
-                                "status": "OPEN"
-                            })
-                        return active
-        except Exception as e:
-            logger.error(f"Error fetching open positions: {e}")
-        return []
+                                    "tp_price": tp_price,
+                                    "leverage": lev,
+                                    "unrealized_pnl": round(unPnl, 2),
+                                    "pnl_pct": pnl_pct,
+                                    "liquidation_price": float(p.get("liquidationPrice", 0)),
+                                    "status": "OPEN"
+                                })
+                            self._open_positions_cache = active
+                            self._open_positions_time = now
+                            self.last_positions_fetch_ok = True
+                            return list(active)
+                        else:
+                            err_text = await resp.text()
+                            logger.warning(f"Binance positionRisk returned HTTP {resp.status}, keeping cached positions: {err_text}")
+                            self.last_positions_fetch_ok = False
+                            return list(self._open_positions_cache)
+            except Exception as e:
+                logger.error(f"Error fetching open positions: {e}")
+                self.last_positions_fetch_ok = False
+            return list(self._open_positions_cache)
 
     async def close_position(self, symbol: str) -> Dict[str, Any]:
         """Closes an active position immediately at market price and cancels all open trigger orders."""
@@ -914,11 +1073,14 @@ class BinanceFuturesClient:
                 return {"success": True, "closed_position": pos}
             return {"success": False, "error": "Position not found"}
 
-        # Real close
-        positions = await self.get_open_positions()
+        # Real close - require confirmed position list so rate limits/errors never wipe SL/TP
+        positions = await self.get_open_positions(force=True)
+        if not self.last_positions_fetch_ok:
+            return {"success": False, "error": "Could not verify open positions on Binance (rate limited or network error); orders preserved."}
+
         target = next((p for p in positions if p["symbol"] == symbol), None)
         if not target:
-            # Cancel any stray open trigger orders for safety
+            # Position is confirmed absent on Binance; cancel any stray open trigger orders
             await self.cancel_all_open_orders(symbol)
             self.live_position_tpsl.pop(symbol, None)
             self._save_tpsl_cache()
@@ -950,9 +1112,13 @@ class BinanceFuturesClient:
         async with self._create_session() as session:
             try:
                 async with session.post(f"{self.base_url}/fapi/v1/order", headers=headers, data=params, timeout=aiohttp.ClientTimeout(total=8)) as resp:
-                    data = await resp.json()
-                    self.live_position_tpsl.pop(symbol, None)
-                    self._save_tpsl_cache()
+                    self._record_response_headers(resp)
+                    data = await resp.json(content_type=None)
+                    self._open_positions_time = 0
+                    self._account_capital_time = 0
+                    if resp.status == 200:
+                        self.live_position_tpsl.pop(symbol, None)
+                        self._save_tpsl_cache()
                     return {"success": resp.status == 200, "result": data}
             except Exception as e:
                 return {"success": False, "error": str(e)}

@@ -3,7 +3,7 @@ import logging
 import time
 from typing import Dict, Any, List, Optional, Callable
 
-from binance_client import BinanceFuturesClient
+from binance_client import BinanceFuturesClient, get_rate_limit_remaining
 from config import load_config, save_config
 from strategy import analyze_candles, calculate_position_size
 
@@ -136,8 +136,9 @@ class TradingBotEngine:
             except Exception as e:
                 logger.error(f"Error in scan loop: {e}", exc_info=True)
             
-            interval = max(25, int(self.config.get("scan_interval_sec", 45)))
-            await asyncio.sleep(interval)
+            interval = max(35, int(self.config.get("scan_interval_sec", 45)))
+            cooldown = get_rate_limit_remaining(include_kline_pause=True)
+            await asyncio.sleep(max(interval, cooldown))
 
     async def _monitor_loop(self):
         """Continuous position and price monitoring loop."""
@@ -146,7 +147,7 @@ class TradingBotEngine:
                 await self.update_positions_and_pnl()
             except Exception as e:
                 logger.error(f"Error in monitor loop: {e}")
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(10.0)
 
     async def run_market_scan(self) -> List[Dict[str, Any]]:
         """
@@ -158,6 +159,11 @@ class TradingBotEngine:
         5. Auto-execute if auto_trade is enabled.
         """
         if self.is_scanning:
+            return self.active_signals
+
+        remaining = get_rate_limit_remaining(include_kline_pause=True)
+        if remaining > 0:
+            logger.warning(f"Skipping market scan: Binance rate-limit cooldown active ({remaining:.0f}s remaining).")
             return self.active_signals
 
         self.is_scanning = True
@@ -179,8 +185,8 @@ class TradingBotEngine:
             conf_lev = self.config.get("leverage", "auto")
             timeframe = self.config.get("timeframe", "5m")
 
-            # 3. Fetch klines using dedicated multithreaded worker pool (20 workers to prevent rate-limit bursts)
-            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=499, max_workers=20)
+            # 3. Fetch klines using dedicated multithreaded worker pool (8 workers to prevent rate-limit bursts)
+            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=499, max_workers=8)
             
             detected_signals: List[Dict[str, Any]] = []
 
@@ -267,6 +273,9 @@ class TradingBotEngine:
     async def _check_and_auto_execute(self, signals: List[Dict[str, Any]]):
         """Automatically executes trades for new signals if capacity allows."""
         open_positions = await self.client.get_open_positions()
+        if not self.client.last_positions_fetch_ok:
+            logger.warning("Skipping auto-execution because open positions could not be verified with Binance.")
+            return
         open_symbols = {p["symbol"] for p in open_positions}
         max_positions = int(self.config.get("max_open_positions", 2))
 
@@ -357,59 +366,63 @@ class TradingBotEngine:
         positions = await self.client.get_open_positions()
         capital = await self.client.get_account_capital()
 
-        # Handle live/testnet position exit detection & order cleanup
+        # Handle live/testnet position exit detection & order cleanup ONLY when position fetch succeeded
         if self.client.mode != "paper":
-            current_symbols = {p["symbol"] for p in positions}
-            # Detect any previously tracked live positions that have closed
-            for sym, prev_pos in list(self._tracked_live_positions.items()):
-                if sym not in current_symbols:
-                    logger.info(f"[LIVE TRIGGER] Position on {sym} closed on Binance. Cleaning up open trigger orders...")
-                    await self.client.cancel_all_open_orders(sym)
-                    self.client.live_position_tpsl.pop(sym, None)
-                    
-                    exit_event = {
-                        "symbol": sym,
-                        "side": prev_pos.get("side", ""),
-                        "status": "CLOSED",
-                        "entry_price": prev_pos.get("entry_price", 0),
-                        "exit_price": prev_pos.get("current_price", 0),
-                        "realized_pnl": prev_pos.get("unrealized_pnl", 0),
-                        "pnl": prev_pos.get("unrealized_pnl", 0),
-                        "exit_time": int(time.time() * 1000)
-                    }
-                    self.trade_history.append(exit_event)
-                    await self.broadcast("position_exit", exit_event)
+            if not self.client.last_positions_fetch_ok:
+                logger.warning("Skipping live position exit detection & order cleanup because position fetch failed.")
+            else:
+                current_symbols = {p["symbol"] for p in positions}
+                # Detect any previously tracked live positions that have closed
+                for sym, prev_pos in list(self._tracked_live_positions.items()):
+                    if sym not in current_symbols:
+                        logger.info(f"[LIVE TRIGGER] Position on {sym} closed on Binance. Cleaning up open trigger orders...")
+                        await self.client.cancel_all_open_orders(sym)
+                        self.client.live_position_tpsl.pop(sym, None)
+                        self.client._save_tpsl_cache()
+                        
+                        exit_event = {
+                            "symbol": sym,
+                            "side": prev_pos.get("side", ""),
+                            "status": "CLOSED",
+                            "entry_price": prev_pos.get("entry_price", 0),
+                            "exit_price": prev_pos.get("current_price", 0),
+                            "realized_pnl": prev_pos.get("unrealized_pnl", 0),
+                            "pnl": prev_pos.get("unrealized_pnl", 0),
+                            "exit_time": int(time.time() * 1000)
+                        }
+                        self.trade_history.append(exit_event)
+                        await self.broadcast("position_exit", exit_event)
 
-            self._tracked_live_positions = {p["symbol"]: p for p in positions}
+                self._tracked_live_positions = {p["symbol"]: p for p in positions}
 
-            # Safety fallback: If market price touched SL or TP but trigger was missed or delayed
-            for p in positions:
-                sym = p["symbol"]
-                curr_p = p.get("current_price", 0)
-                sl = p.get("sl_price", 0)
-                tp = p.get("tp_price", 0)
-                side = p.get("side", "")
-                if curr_p > 0 and sl > 0 and tp > 0:
-                    should_close = False
-                    reason = ""
-                    if side == "LONG":
-                        if curr_p <= sl:
-                            should_close = True
-                            reason = f"Safety SL hit ({curr_p} <= {sl})"
-                        elif curr_p >= tp:
-                            should_close = True
-                            reason = f"Safety TP hit ({curr_p} >= {tp})"
-                    elif side == "SHORT":
-                        if curr_p >= sl:
-                            should_close = True
-                            reason = f"Safety SL hit ({curr_p} >= {sl})"
-                        elif curr_p <= tp:
-                            should_close = True
-                            reason = f"Safety TP hit ({curr_p} <= {tp})"
+                # Safety fallback: If market price touched SL or TP but trigger was missed or delayed
+                for p in positions:
+                    sym = p["symbol"]
+                    curr_p = p.get("current_price", 0)
+                    sl = p.get("sl_price", 0)
+                    tp = p.get("tp_price", 0)
+                    side = p.get("side", "")
+                    if curr_p > 0 and sl > 0 and tp > 0:
+                        should_close = False
+                        reason = ""
+                        if side == "LONG":
+                            if curr_p <= sl:
+                                should_close = True
+                                reason = f"Safety SL hit ({curr_p} <= {sl})"
+                            elif curr_p >= tp:
+                                should_close = True
+                                reason = f"Safety TP hit ({curr_p} >= {tp})"
+                        elif side == "SHORT":
+                            if curr_p >= sl:
+                                should_close = True
+                                reason = f"Safety SL hit ({curr_p} >= {sl})"
+                            elif curr_p <= tp:
+                                should_close = True
+                                reason = f"Safety TP hit ({curr_p} <= {tp})"
 
-                    if should_close:
-                        logger.info(f"[SAFETY EXIT] {sym} {reason} - closing position now...")
-                        await self.close_position(sym)
+                        if should_close:
+                            logger.info(f"[SAFETY EXIT] {sym} {reason} - closing position now...")
+                            await self.close_position(sym)
         
         await self.broadcast("market_tick", {
             "positions": positions,
