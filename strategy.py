@@ -33,44 +33,37 @@ def format_qty(value: float, step: float) -> str:
     stepped = math.floor(value / step) * step
     return f"{stepped:.{precision}f}"
 
-def calculate_ema(prices: List[float], period: int = 200) -> Optional[float]:
-    """Calculates the Exponential Moving Average (EMA) for the given close prices."""
-    if not prices or period <= 0 or len(prices) < period:
-        return None
-    ema = sum(prices[:period]) / period
-    multiplier = 2.0 / (period + 1)
-    for price in prices[period:]:
-        ema = (price * multiplier) + (ema * (1.0 - multiplier))
-    return ema
-
-def analyze_candles(klines: List[Any], ema_period: int = 200, rr_ratio: float = 1.0) -> Optional[Dict[str, Any]]:
+def analyze_candles(klines: List[Any], rr_ratio: float = 1.0, max_body_ratio: float = 3.0) -> Optional[Dict[str, Any]]:
     """
-    Analyzes kline data for the 4-candle pattern with EMA 200 trend filter.
-    Requires at least max(5, ema_period) candles: index -5 to -2 are the last 4 CLOSED candles,
+    Analyzes kline data for the 2-candle body reversal pattern.
+    Requires at least 3 candles: index -3 and -2 are the last 2 CLOSED candles,
     and index -1 is the current unclosed candle.
-    - LONG requires current price > EMA 200
-    - SHORT requires current price < EMA 200
+
+    - LONG: 1st closed candle is RED with body >= 1% of its open, and 2nd closed
+      candle is GREEN with body larger than 1st and <= max_body_ratio * 1st (default 3x).
+      SL = 2nd candle low.
+    - SHORT: 1st closed candle is GREEN with body >= 1% of its open, and 2nd closed
+      candle is RED with body larger than 1st and <= max_body_ratio * 1st (default 3x).
+      SL = 2nd candle high.
+    - TP is calculated from entry-to-SL distance multiplied by rr_ratio.
 
     Returns pattern analysis dict or None.
     """
-    if not klines or len(klines) < max(5, ema_period):
+    if not klines or len(klines) < 3:
         return None
     if not math.isfinite(rr_ratio) or rr_ratio <= 0:
         rr_ratio = 1.0
 
-    closes = [float(c[4]) for c in klines]
-    ema_200 = calculate_ema(closes, period=ema_period)
-    if ema_200 is None:
-        return None
-
-    # Get last 4 CLOSED candles (excluding current opening candle at klines[-1])
-    closed_candles = klines[-5:-1]
+    # Get last 2 CLOSED candles (excluding current opening candle at klines[-1])
+    closed_candles = klines[-3:-1]
     current_candle = klines[-1]
-    current_price = float(current_candle[4]) # current ticking close price
+    current_price = float(current_candle[4])  # current ticking close price
+    if not math.isfinite(current_price) or current_price <= 0:
+        return None
 
     candle_details = []
     colors = []
-    
+
     for c in closed_candles:
         o = float(c[1])
         h = float(c[2])
@@ -78,8 +71,15 @@ def analyze_candles(klines: List[Any], ema_period: int = 200, rr_ratio: float = 
         cl = float(c[4])
         v = float(c[5])
         c_time = int(c[6])
-        
+
+        if not (math.isfinite(o) and math.isfinite(h) and math.isfinite(l) and math.isfinite(cl)):
+            return None
+        if o <= 0 or h <= 0 or l <= 0 or cl <= 0:
+            return None
+
         color = "GREEN" if cl > o else ("RED" if cl < o else "DOJI")
+        body_size = abs(cl - o)
+        body_pct = (body_size / o) * 100.0
         colors.append(color)
         candle_details.append({
             "open": o,
@@ -88,18 +88,36 @@ def analyze_candles(klines: List[Any], ema_period: int = 200, rr_ratio: float = 
             "close": cl,
             "volume": v,
             "color": color,
+            "body_size": body_size,
+            "body_pct": body_pct,
             "close_time": c_time
         })
 
-    last_closed = candle_details[-1]
-    
-    last_open = last_closed["open"]
-    last_close = last_closed["close"]
-    candle_range_pct = (abs(last_close - last_open) / last_open * 100.0) if last_open > 0 else 0.0
+    first_candle = candle_details[0]
+    last_closed = candle_details[1]
+
+    # 1st closed candle must have at least 1% body size
+    if first_candle["body_pct"] + 1e-9 < 1.0:
+        return None
+
+    # 2nd closed candle body must be > 1st closed candle body and <= max_body_ratio * 1st body (default 3x)
+    rel_tol = 1e-12 * max(first_candle["open"], last_closed["open"])
+    if last_closed["body_size"] <= first_candle["body_size"] + rel_tol:
+        return None
+    if math.isfinite(max_body_ratio) and max_body_ratio > 1.0:
+        if last_closed["body_size"] > (first_candle["body_size"] * max_body_ratio) + rel_tol:
+            return None
 
     entry_price = current_price
 
-    if colors == ["GREEN", "RED", "RED", "RED"]:
+    if colors == ["RED", "GREEN"]:
+        signal_side = "LONG"
+        sl_price = last_closed["low"]
+        risk_dist = entry_price - sl_price
+        if risk_dist <= 0:
+            return None  # Price at or below SL
+        tp_price = entry_price + (risk_dist * rr_ratio)
+    elif colors == ["GREEN", "RED"]:
         signal_side = "SHORT"
         sl_price = last_closed["high"]
         risk_dist = sl_price - entry_price
@@ -108,35 +126,21 @@ def analyze_candles(klines: List[Any], ema_period: int = 200, rr_ratio: float = 
         tp_price = entry_price - (risk_dist * rr_ratio)
         if tp_price <= 0:
             return None
-    elif colors == ["RED", "GREEN", "GREEN", "GREEN"]:
-        signal_side = "LONG"
-        sl_price = last_closed["low"]
-        risk_dist = entry_price - sl_price
-        if risk_dist <= 0:
-            return None  # Price at or below SL
-        tp_price = entry_price + (risk_dist * rr_ratio)
     else:
         return None
 
-    # EMA 200 trend filter: LONG must be above EMA 200, SHORT must be below EMA 200
-    if signal_side == "LONG" and entry_price <= ema_200:
-        return None
-    if signal_side == "SHORT" and entry_price >= ema_200:
-        return None
-
     risk_pct = (risk_dist / entry_price) * 100.0
-    if risk_pct < 1.0:
-        return None  # Entry to SL distance must be at least 1%
 
     return {
         "signal": signal_side,
         "entry_price": entry_price,
         "sl_price": sl_price,
         "tp_price": tp_price,
-        "ema_200": ema_200,
         "risk_dist": risk_dist,
         "risk_pct": risk_pct,
-        "candle_range_pct": round(candle_range_pct, 2),
+        "candle_range_pct": round(first_candle["body_pct"], 2),
+        "first_body_pct": round(first_candle["body_pct"], 2),
+        "second_body_pct": round(last_closed["body_pct"], 2),
         "ratio": f"1:{rr_ratio:g}",
         "rr_ratio": rr_ratio,
         "colors": colors,
@@ -189,17 +193,21 @@ def calculate_position_size(
 
     # Round down to stepSize
     final_qty = round_to_step(target_qty, step_size)
+    formatted_entry = round_to_tick(entry_price, tick_size)
     formatted_sl = round_to_tick(sl_price, tick_size)
     # Recompute TP based on formatted SL for exact RR ratio match
-    exact_risk_dist = abs(entry_price - formatted_sl)
+    exact_risk_dist = abs(formatted_entry - formatted_sl)
+    if exact_risk_dist <= 0:
+        return {"valid": False, "error": "SL too close to entry price after tick rounding."}
     reward_dist = exact_risk_dist * rr_ratio
-    if entry_price > formatted_sl: # LONG
-        formatted_tp = round_to_tick(entry_price + reward_dist, tick_size)
+    if formatted_entry > formatted_sl: # LONG
+        formatted_tp = round_to_tick(formatted_entry + reward_dist, tick_size)
+        if formatted_tp <= formatted_entry:
+            return {"valid": False, "error": "Calculated TP is not above entry price."}
     else: # SHORT
-        formatted_tp = round_to_tick(entry_price - reward_dist, tick_size)
-
-    if formatted_tp <= 0:
-        return {"valid": False, "error": "Calculated TP price is <= 0."}
+        formatted_tp = round_to_tick(formatted_entry - reward_dist, tick_size)
+        if formatted_tp <= 0 or formatted_tp >= formatted_entry:
+            return {"valid": False, "error": "Calculated TP price is <= 0 or not below entry."}
 
     notional = final_qty * entry_price
     required_margin = notional / leverage if leverage > 0 else notional
@@ -221,7 +229,7 @@ def calculate_position_size(
     return {
         "valid": True,
         "quantity": final_qty,
-        "entry_price": round_to_tick(entry_price, tick_size),
+        "entry_price": formatted_entry,
         "sl_price": formatted_sl,
         "tp_price": formatted_tp,
         "notional": round(notional, 2),

@@ -153,9 +153,9 @@ class TradingBotEngine:
         """
         Executes a scan over all USDT perpetual pairs:
         1. Fetch all USDT symbols.
-        2. Fetch last 499 klines concurrently for EMA 200 calculation + 4-candle pattern.
-        3. Identify 4-candle patterns (Red, Green, Green, Green -> LONG / Green, Red, Red, Red -> SHORT).
-        4. Filter by EMA 200 (LONG above EMA 200, SHORT below EMA 200), SL/TP (1:1 ratio), and 5% Capital Risk Sizing.
+        2. Fetch last 5 klines concurrently (last 2 closed candles + current open candle).
+        3. Identify 2-candle body reversals (1st >= 1% body, 2nd opposite color with 1x < body <= 3x of 1st: Red->Green LONG / Green->Red SHORT).
+        4. Calculate SL (last closed low/high), TP (from configured RR_RATIO), and risk-based Position Sizing.
         5. Auto-execute if auto_trade is enabled.
         """
         if self.is_scanning:
@@ -187,12 +187,12 @@ class TradingBotEngine:
             timeframe = self.config.get("timeframe", "5m")
 
             # 3. Fetch klines using dedicated multithreaded worker pool (8 workers to prevent rate-limit bursts)
-            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=499, max_workers=8)
+            klines_map = await self.client.get_klines_batch(symbols, interval=timeframe, limit=5, max_workers=8)
             
             detected_signals: List[Dict[str, Any]] = []
 
             for sym, klines in klines_map.items():
-                if not klines or len(klines) < 200:
+                if not klines or len(klines) < 3:
                     continue
 
                 analysis = analyze_candles(klines, rr_ratio=rr_ratio)
@@ -227,10 +227,11 @@ class TradingBotEngine:
                     "signal": analysis["signal"],
                     "timeframe": timeframe,
                     "candle_range_pct": analysis.get("candle_range_pct", 0.0),
+                    "first_body_pct": analysis.get("first_body_pct", 0.0),
+                    "second_body_pct": analysis.get("second_body_pct", 0.0),
                     "entry_price": sizing["entry_price"],
                     "sl_price": sizing["sl_price"],
                     "tp_price": sizing["tp_price"],
-                    "ema_200": round(analysis["ema_200"], 8),
                     "quantity": sizing["quantity"],
                     "notional": sizing["notional"],
                     "required_margin": sizing["required_margin"],

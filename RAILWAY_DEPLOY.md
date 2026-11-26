@@ -1,6 +1,6 @@
 # 🚂 Deploying Binance Futures Bot to Railway
 
-This guide walks you through deploying the Binance USD-M Futures 4-Candle Momentum Bot to [Railway](https://railway.app).
+This guide walks you through deploying the Binance USD-M Futures 2-Candle Body Reversal Bot to [Railway](https://railway.app).
 
 ---
 

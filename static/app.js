@@ -266,7 +266,7 @@ function updateLaunchSubtext() {
     const openCount = botState.positions.length;
     elLaunchSubtext.textContent = `Running • ${openCount}/${selectedPos} positions filled • Scanning ${selectedTf}`;
   } else {
-    elLaunchSubtext.textContent = `Auto scans 520+ pairs on ${selectedTf} • EMA 200 filter • Max ${selectedPos} positions • 5% risk`;
+    elLaunchSubtext.textContent = `Auto scans 520+ pairs on ${selectedTf} • 2-candle body (1st ≥ 1%, 2nd 1x–3x) • Max ${selectedPos} positions • ${botState.config.risk_percent || 5}% risk`;
   }
   if (elSummaryTf) elSummaryTf.textContent = selectedTf;
 }
@@ -421,7 +421,7 @@ function updateHUD(capital, stats) {
   }
 }
 
-// 4-Candle Pattern Glyph Generator
+// 2-Candle Pattern Glyph Generator
 function renderCandleGlyphs(colors) {
   return colors.map(c => `
     <div class="candle-bar ${c.toLowerCase()}">
@@ -449,7 +449,7 @@ function renderSignals(signals) {
           <path d="m16 12-4-4-4 4M12 8v8"></path>
         </svg>
         <div class="empty-title">No Matching Patterns</div>
-        <div class="empty-desc">Waiting for G-R-R-R (SHORT &lt; EMA 200) or R-G-G-G (LONG &gt; EMA 200) on ${botState.config.timeframe}</div>
+        <div class="empty-desc">Waiting for R-G (LONG) or G-R (SHORT) 2-candle body reversal (1st ≥ 1%, 1x &lt; 2nd ≤ 3x) on ${botState.config.timeframe}</div>
       </div>
     `;
     return;
@@ -458,7 +458,7 @@ function renderSignals(signals) {
   container.innerHTML = signals.map(s => {
     const isLong = s.signal === "LONG";
     const sideClass = isLong ? "badge-long" : "badge-short";
-    const patternLabel = isLong ? "R-G-G-G (LONG)" : "G-R-R-R (SHORT)";
+    const patternLabel = isLong ? "R-G BODY (LONG)" : "G-R BODY (SHORT)";
     
     return `
       <div class="signal-card" data-symbol="${s.symbol}">
@@ -560,7 +560,7 @@ function renderPositions(positions) {
           <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
         </svg>
         <div class="empty-title">No Open Positions</div>
-        <div class="empty-desc">Auto-pilot is active: scanning 520+ pairs (multithreaded) for patterns with last candle range ≥ 1%</div>
+        <div class="empty-desc">Auto-pilot is active: scanning 520+ pairs (multithreaded) for 2-candle body reversals (1st ≥ 1%, 2nd 1x–3x)</div>
       </div>
     `;
     return;

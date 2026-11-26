@@ -418,7 +418,7 @@ class BinanceFuturesClient:
         self,
         symbols: List[str],
         interval: str = "15m",
-        limit: int = 499,
+        limit: int = 5,
         max_workers: int = 8
     ) -> Dict[str, List[Any]]:
         """

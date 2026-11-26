@@ -1,4 +1,4 @@
-# Binance USD-M Futures 4-Candle Momentum Trading Bot
+# Binance USD-M Futures 2-Candle Body Reversal Trading Bot
 
 A high-performance automated trading bot and mobile-first dashboard for **Binance USD-M Futures**, developed in Python with **FastAPI**, **aiohttp**, and responsive dark-mode mobile UI.
 
@@ -10,36 +10,31 @@ A high-performance automated trading bot and mobile-first dashboard for **Binanc
 - Automatically discovers **all active USDT perpetual contracts** on Binance USD-M Futures (`520+ symbols`).
 - Caches and tracks symbol metadata: `tickSize`, `stepSize`, `minQty`, `maxQty`, and `minNotional`.
 
-### 2. Candle Data (Last 4 Closed Candles)
+### 2. Candle Data (Last 2 Closed Candles)
 - Asynchronously queries the last 5 klines (`limit=5`) from Binance:
-  - `klines[-5]` = Candle 1 (Closed)
-  - `klines[-4]` = Candle 2 (Closed)
-  - `klines[-3]` = Candle 3 (Closed)
-  - `klines[-2]` = Candle 4 (Last Closed Candle)
-  - `klines[-1]` = Currently open unclosed candle (**strictly excluded** from pattern evaluation).
+  - `klines[-3]` = Candle 1 (Closed)
+  - `klines[-2]` = Candle 2 (Last Closed Candle)
+  - `klines[-1]` = Currently open unclosed candle (**strictly excluded** from pattern evaluation; used for current entry price).
 
-### 3. Pattern Detection & Volatility Filter
+### 3. Pattern Detection & Body Size Filter
 - **LONG Setup**: 
-  - Pattern: `RED` ➔ `GREEN` ➔ `GREEN` ➔ `GREEN`
-  - Validates `Close > Open` for candles 2, 3, 4, and `Close < Open` for candle 1.
+  - Pattern: `RED` ➔ `GREEN` over the last 2 closed candles.
+  - Validates 1st closed candle (`klines[-3]`) is `RED` with body size `>= 1%` (`|Close - Open| / Open * 100 >= 1.0%`), and 2nd closed candle (`klines[-2]`) is `GREEN` with body strictly larger than 1st and at most `3x` 1st (`Candle 1 Body < Candle 2 Body <= 3 * Candle 1 Body`).
 - **SHORT Setup**: 
-  - Pattern: `GREEN` ➔ `RED` ➔ `RED` ➔ `RED`
-  - Validates `Close < Open` for candles 2, 3, 4, and `Close > Open` for candle 1.
-- **Volatility Filter (Last Candle Range ≥ 1%)**:
-  - `((Last Candle High - Last Candle Low) / Last Candle Low) * 100.0 >= 1.0%`
-  - Filters out flat, low-volatility candles so trades are only triggered on significant price expansion.
+  - Pattern: `GREEN` ➔ `RED` over the last 2 closed candles.
+  - Validates 1st closed candle (`klines[-3]`) is `GREEN` with body size `>= 1%`, and 2nd closed candle (`klines[-2]`) is `RED` with body strictly larger than 1st and at most `3x` 1st (`Candle 1 Body < Candle 2 Body <= 3 * Candle 1 Body`).
 
 ### 4. Multithreaded Scanning Engine
-- Uses **`ThreadPoolExecutor` with 40 native worker threads** and thread-local connection-pooled HTTP sessions.
-- Scans all **520+ USDT perpetual pairs concurrently in ~2 seconds**.
+- Uses **`ThreadPoolExecutor` with worker threads** and thread-local connection-pooled HTTP sessions.
+- Scans all **520+ USDT perpetual pairs concurrently**.
 
 ### 5. Stop Loss (SL) & Take Profit (TP)
 - **LONG**:
-  - `SL` = Low of the last closed candle (`Candle 4 Low`).
-  - `TP` = `Entry + (Entry - SL)` (**1:1 Risk/Reward Ratio**).
+  - `SL` = Low of the last closed candle (`klines[-2] Low`).
+  - `TP` = `Entry + (Entry - SL) * RR_RATIO` (configured via `RR_RATIO` in `.env`, default `1.0`).
 - **SHORT**:
-  - `SL` = High of the last closed candle (`Candle 4 High`).
-  - `TP` = `Entry - (SL - Entry)` (**1:1 Risk/Reward Ratio**).
+  - `SL` = High of the last closed candle (`klines[-2] High`).
+  - `TP` = `Entry - (SL - Entry) * RR_RATIO` (configured via `RR_RATIO` in `.env`, default `1.0`).
 
 ### 6. 5% Capital Risk Position Sizing Formula
 - Automatically fetches current wallet balance / capital.
@@ -110,7 +105,7 @@ binance bot/
 ├── config.py              # Configuration Loader & Environment Overrides
 ├── config.json            # Local user settings
 ├── config.example.json    # Example configuration template
-├── strategy.py            # 4-Candle Pattern & 5% Risk Math
+├── strategy.py            # 2-Candle Body Reversal & Risk Math
 ├── run.sh                 # Launcher script (respects $PORT)
 ├── requirements.txt       # Production dependencies for Railway / Python
 ├── runtime.txt            # Python runtime version

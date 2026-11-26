@@ -718,7 +718,7 @@ input:checked + .slider:before {
   border: 1px solid rgba(255, 59, 48, 0.4);
 }
 
-/* 4-Candle Pattern Glyph */
+/* 2-Candle Pattern Glyph */
 .candle-visualizer {
   display: flex;
   align-items: center;
