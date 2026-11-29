@@ -1,0 +1,39 @@
+{
+  "gym_name": "Iron Pulse Fitness Yangon",
+  "location": "No. 42, Pyay Road, Sanchaung Township, Yangon",
+  "phone": "09-4000-12345",
+  "hours": {
+    "mon_sat": "6:00 AM - 10:00 PM",
+    "sunday": "7:00 AM - 8:00 PM",
+    "public_holidays": "8:00 AM - 6:00 PM"
+  },
+  "membership_pricing_mmk": {
+    "day_pass": 10000,
+    "1_month": 95000,
+    "3_months": 255000,
+    "6_months": 460000,
+    "12_months": 820000,
+    "registration_fee": 0,
+    "notes": "Includes full gym floor access, locker room, and shower."
+  },
+  "personal_training_mmk": {
+    "single_session": 35000,
+    "10_sessions_package": 300000,
+    "20_sessions_package": 540000
+  },
+  "group_classes": [
+    {"name": "HIIT Burn", "schedule": "Mon / Wed / Fri 6:30 PM", "included_in_membership": true},
+    {"name": "Zumba Fitness", "schedule": "Tue / Thu 6:00 PM, Sat 10:00 AM", "included_in_membership": true},
+    {"name": "Strength & Conditioning", "schedule": "Tue / Thu / Sat 7:00 PM", "included_in_membership": true},
+    {"name": "Morning Mobility & Yoga", "schedule": "Sat / Sun 8:00 AM", "included_in_membership": true}
+  ],
+  "free_trial": {
+    "eligible": "First-time visitors (1-day free trial pass)",
+    "how_to_claim": "Reply with your name, phone number, and preferred date/time."
+  },
+  "policies": {
+    "dress_code": "Clean athletic shoes and workout attire required. Please bring a small towel.",
+    "age_limit": "16+ years old (under 18 requires guardian consent).",
+    "freeze_and_refund": "Handled directly by front-desk admin staff."
+  }
+}
